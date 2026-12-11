@@ -18,7 +18,6 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -358,14 +357,4 @@ JNIEXPORT jlong JNICALL Java_dev_idroid_panel_DisplayLink_frameCount(JNIEnv* env
   int64_t n = g_frames;
   pthread_mutex_unlock(&g_lock);
   return n;
-}
-
-// Whether this kernel lets a process turn its pointer-authentication keys off, as ikernel
-// does (kernel/signals.cpp): PR_PAC_SET_ENABLED_KEYS came in Linux 5.13, and Android's common
-// 5.10 kernels carry it too. Asked with its twin PR_PAC_GET_ENABLED_KEYS, which comes with
-// it and changes nothing in this process.
-JNIEXPORT jboolean JNICALL Java_dev_idroid_panel_Setup_pacKeysSwitchable0(JNIEnv* env, jclass cls) {
-  (void)env;
-  (void)cls;
-  return prctl(61 /* PR_PAC_GET_ENABLED_KEYS */, 0, 0, 0, 0) >= 0 ? JNI_TRUE : JNI_FALSE;
 }
