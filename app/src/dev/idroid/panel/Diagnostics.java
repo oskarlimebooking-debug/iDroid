@@ -36,7 +36,12 @@ import java.util.regex.Pattern;
  */
 final class Diagnostics {
     private static final Pattern NOTABLE = Pattern.compile(
-            "(?i)gpu|metal|vulkan|turnip|adreno|frame|swap|fps|watchdog|abort|crash|fatal|panic|refus|fail|error|timed? ?out|jetsam");
+            "(?i)gpu|metal|vulkan|turnip|adreno|frames|swap|fps|watchdog|abort|crash|fatal|panic|refus|fail|error|timed? ?out|jetsam");
+    /** gpu-host.log's lines that say what the host does: per second, per client, and what it refused. */
+    private static final Pattern HOST = Pattern.compile(
+            "calls:|the GPU:|the display|client \\d+ (opened|closed)|refused|error|fail|SIG|lost|reset|out of memory|-> 0x");
+    /** ikernel's trace lines (kevents, knotes, a stack's frames), which say little here. */
+    private static final Pattern NOISE = Pattern.compile("^\\s*(kev |knote |kq \\d|frame +\\d+ 0x)");
 
     /** The clipboard's text at most: a clip goes through a binder transaction, of 1 MB at most. */
     private static final int CLIP_MAX = 150_000;
@@ -79,13 +84,17 @@ final class Diagnostics {
                 .append(c.getPackageManager().hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_LEVEL)).append('\n');
 
         section(s, "this app's processes (ps)");
-        s.append(run(8 << 10, "ps", "-A", "-o", "PID,PPID,PCPU,RSS,S,NAME,ARGS"));
-        s.append(run(1 << 10, "cat", "/proc/loadavg"));
+        s.append(run(8 << 10, "ps", "-A", "-o", "PID,PPID,PCPU,RSS,S,NAME"));
+        section(s, "the GPU host's threads (ps -T)");
+        s.append(hostThreads());
+        s.append(memory());
 
         section(s, "gpu-probe.log (setup's GPU check), tail");
         s.append(tail(new File(home, "gpu-probe.log"), 6L * k << 10));
         section(s, "gpu-host.log, head");
         s.append(head(new File(home, "gpu-host.log"), 6L * k << 10));
+        section(s, "gpu-host.log, what the host does (last of those lines)");
+        s.append(grepTail(new File(home, "gpu-host.log"), 32L << 20, HOST, 60 * k, 700));
         section(s, "gpu-host.log, tail");
         s.append(tail(new File(home, "gpu-host.log"), 16L * k << 10));
 
@@ -94,8 +103,8 @@ final class Diagnostics {
         s.append(head(ikernel, 4L * k << 10));
         section(s, "ikernel.log, lines about the GPU, frames and failures (last of them, from its last 32 MB)");
         s.append(grepTail(ikernel, 32L << 20, NOTABLE, 120 * k, 400));
-        section(s, "ikernel.log, tail");
-        s.append(tail(ikernel, 8L * k << 10));
+        section(s, "ikernel.log, tail without its trace lines");
+        s.append(grepTail(ikernel, 4L << 20, null, 80 * k, 400));
 
         section(s, "logcat (this app's lines)");
         s.append(logcat(150 * k));
@@ -193,7 +202,7 @@ final class Diagnostics {
                     new java.io.FileInputStream(r.getFD()), StandardCharsets.UTF_8), 64 << 10);
             if (from > 0) in.readLine();  // from a line's start
             for (String line; (line = in.readLine()) != null; ) {
-                if (!p.matcher(line).find()) continue;
+                if (p == null ? NOISE.matcher(line).find() : !p.matcher(line).find() || NOISE.matcher(line).find()) continue;
                 matched++;
                 kept.addLast(line.length() > width ? line.substring(0, width) + " [...]" : line);
                 if (kept.size() > count) kept.removeFirst();
@@ -205,6 +214,77 @@ final class Diagnostics {
         if (matched > kept.size()) s.append("[").append(matched - kept.size()).append(" earlier matching lines left out]\n");
         for (String l : kept) s.append(l).append('\n');
         return s.length() > 0 ? s.toString() : "(none)\n";
+    }
+
+    /**
+     * Each of the app's processes' memory and mappings (from /proc: an app sees its own): the
+     * GPU's host ended once with "mprotect failed ... Out of memory", which a process meets at
+     * the kernel's limit of mappings (vm.max_map_count) as well as when memory runs out.
+     */
+    private static String memory() {
+        StringBuilder s = new StringBuilder("pid name: VmRSS VmSwap VmSize Threads mappings\n");
+        File[] entries = new File("/proc").listFiles();
+        if (entries == null) return s.append("(cannot list /proc)\n").toString();
+        int uid = android.os.Process.myUid();
+        for (File e : entries) {
+            if (!e.getName().matches("\\d+")) continue;
+            String status = readSmall(new File(e, "status"));
+            if (status == null || !status.matches("(?s).*\\nUid:\\s+" + uid + "\\s.*")) continue;
+            String name = field(status, "Name");
+            s.append(e.getName()).append(' ').append(name).append(": ")
+                    .append(field(status, "VmRSS")).append(' ').append(field(status, "VmSwap")).append(' ')
+                    .append(field(status, "VmSize")).append(' ').append(field(status, "Threads")).append(' ')
+                    .append(lineCount(new File(e, "maps"))).append('\n');
+        }
+        for (File e : entries) {  // the command lines, once each: the host's, the first ikernel's
+            String cmd = readSmall(new File(e, "cmdline"));
+            if (cmd == null || !(cmd.contains("libgpuhost.so") || cmd.contains("libikernel.so"))) continue;
+            String line = cmd.replace('\0', ' ').trim();
+            if (s.indexOf(line) < 0 && (line.contains("libgpuhost.so") || s.indexOf("libikernel.so --") < 0))
+                s.append("cmdline ").append(e.getName()).append(": ").append(line).append('\n');
+        }
+        String max = readSmall(new File("/proc/sys/vm/max_map_count"));
+        s.append("vm.max_map_count: ").append(max == null ? "(unreadable)" : max.trim()).append('\n');
+        return s.toString();
+    }
+
+    /** The GPU host's threads by CPU: which of its parts is busy. */
+    private static String hostThreads() {
+        File[] entries = new File("/proc").listFiles();
+        if (entries != null)
+            for (File e : entries) {
+                String cmd = e.getName().matches("\\d+") ? readSmall(new File(e, "cmdline")) : null;
+                if (cmd != null && cmd.split("\0")[0].endsWith("/libgpuhost.so"))
+                    return run(6 << 10, "ps", "-T", "-o", "TID,PCPU,S,CMD", "-p", e.getName());
+            }
+        return "(no GPU host running)\n";
+    }
+
+    private static String field(String status, String name) {
+        java.util.regex.Matcher m = Pattern.compile("(?m)^" + name + ":\\s*(.*)$").matcher(status);
+        return m.find() ? m.group(1).trim().replace(" kB", "k") : "-";
+    }
+
+    private static String readSmall(File f) {
+        try (InputStream in = new java.io.FileInputStream(f)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            for (int n; (n = in.read(buf)) > 0 && out.size() < 64 << 10; ) out.write(buf, 0, n);
+            return out.toString("UTF-8");
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private static String lineCount(File f) {
+        try (InputStream in = new java.io.FileInputStream(f)) {
+            long n = 0;
+            byte[] buf = new byte[64 << 10];
+            for (int r; (r = in.read(buf)) > 0; ) for (int i = 0; i < r; i++) if (buf[i] == '\n') n++;
+            return String.valueOf(n);
+        } catch (IOException e) {
+            return "-";
+        }
     }
 
     /** A command's output, its first `max` bytes. */

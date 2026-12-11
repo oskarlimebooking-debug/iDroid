@@ -51,6 +51,8 @@ final class Gpu {
     private static final String SHIM = "libidroid_vulkan.so";
     /** Beside the root: the driver the last host that took a device had, "turnip" or "system". */
     private static final String DRIVER = "gpu-driver";
+    /** Beside the root: present, cameracaptured finds no accelerator (SettingsActivity's switch). */
+    static final String CAMERA_OFF = "gpu-camera-off";
 
     /**
      * Starts the host and returns ikernel's options for a boot that draws with it; none
@@ -246,7 +248,10 @@ final class Gpu {
         List<String> o = new ArrayList<>();
         Collections.addAll(o, "--gpu", SOCKET);
         File cameraProvider = new File(home, "root/System/Library/MediaCapture/ISP.mediacapture");
-        if (!cameraProvider.isFile())
+        // A file gpu-camera-off beside the root (the settings' debugging switch) does the same with
+        // the camera's provider there: on some GPUs cameracaptured's work alone fills the host
+        // (hundreds of object creates and submits a second), and every frame waits behind it.
+        if (!cameraProvider.isFile() || new File(home, CAMERA_OFF).exists())
             Collections.addAll(o, "--gpu-not", "cameracaptured");
         Collections.addAll(o, "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
                 "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1",

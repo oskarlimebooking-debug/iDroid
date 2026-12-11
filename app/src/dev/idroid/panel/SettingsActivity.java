@@ -157,6 +157,7 @@ public final class SettingsActivity extends Activity {
         logsDetail = row(g, getString(R.string.settings_logs), getString(R.string.settings_logs_detail), v -> shareLogs());
         if (collecting) logsDetail.setText(R.string.logs_collecting);
         row(g, getString(R.string.settings_diagnostics), getString(R.string.settings_diagnostics_detail), v -> diagnostics());
+        debugging();
         g = group(null);
         row(g, getString(R.string.settings_about), null, v -> go(Page.ABOUT));
         row(g, getString(R.string.settings_licenses), null, v -> go(Page.LICENSES));
@@ -325,6 +326,109 @@ public final class SettingsActivity extends Activity {
                 if (z != null) LogShare.share(this, z);
             });
         }, "logs").start();
+    }
+
+    /**
+     * Switches for finding what makes iOS slow, from the phone alone: the files a developer would
+     * put beside the root with adb (Gpu, Kernel). Each takes effect at the next boot, which the
+     * last row starts.
+     */
+    private void debugging() {
+        java.io.File home = Kernel.home(this);
+        LinearLayout g = group(getString(R.string.settings_debug));
+        java.io.File noGpu = new java.io.File(home, "no-gpu"), cameraOff = new java.io.File(home, Gpu.CAMERA_OFF);
+        row(g, getString(R.string.settings_debug_gpu), getString(noGpu.exists() ? R.string.settings_off : R.string.settings_on),
+                v -> { flip(noGpu); go(Page.MAIN); });
+        row(g, getString(R.string.settings_debug_camera_gpu), getString(cameraOff.exists() ? R.string.settings_off : R.string.settings_on),
+                v -> { flip(cameraOff); go(Page.MAIN); });
+        row(g, getString(R.string.settings_debug_ikernel_args), argsDetail(new java.io.File(home, "ikernel.args")),
+                v -> editArgs(new java.io.File(home, "ikernel.args"), R.string.settings_debug_ikernel_args));
+        row(g, getString(R.string.settings_debug_host_args), argsDetail(new java.io.File(home, "gpu-host.args")),
+                v -> editArgs(new java.io.File(home, "gpu-host.args"), R.string.settings_debug_host_args));
+        row(g, getString(R.string.settings_debug_restart), getString(R.string.settings_debug_restart_detail), v -> restart());
+    }
+
+    /** Makes an empty file, or removes it. */
+    private void flip(java.io.File f) {
+        boolean ok = f.exists() ? f.delete() : createEmpty(f);
+        android.widget.Toast.makeText(this, ok ? R.string.settings_debug_next_boot : R.string.settings_debug_failed,
+                android.widget.Toast.LENGTH_SHORT).show();
+    }
+
+    private static boolean createEmpty(java.io.File f) {
+        try {
+            return f.createNewFile();
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private String argsDetail(java.io.File f) {
+        java.util.List<String> lines = Kernel.lines(f);
+        return lines.isEmpty() ? getString(R.string.settings_debug_args_none) : TextUtils.join(" ", lines);
+    }
+
+    /** An options file, one option a line, in a dialog: empty removes it. */
+    private void editArgs(java.io.File f, int title) {
+        android.widget.EditText edit = new android.widget.EditText(this);
+        edit.setText(TextUtils.join("\n", Kernel.lines(f)));
+        edit.setHint(R.string.settings_debug_args_hint);
+        edit.setMinLines(3);
+        edit.setGravity(Gravity.TOP | Gravity.START);
+        edit.setTypeface(Typeface.MONOSPACE);
+        edit.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        android.widget.FrameLayout box = new android.widget.FrameLayout(this);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        box.addView(edit);
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(R.string.settings_debug_args_message)
+                .setView(box)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok, (d, w) -> {
+                    String text = edit.getText().toString().trim();
+                    boolean ok;
+                    if (text.isEmpty()) {
+                        ok = !f.exists() || f.delete();
+                    } else {
+                        try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+                            out.write((text + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                            ok = true;
+                        } catch (IOException e) {
+                            ok = false;
+                        }
+                    }
+                    android.widget.Toast.makeText(this, ok ? R.string.settings_debug_next_boot : R.string.settings_debug_failed,
+                            android.widget.Toast.LENGTH_SHORT).show();
+                    go(Page.MAIN);
+                })
+                .show();
+    }
+
+    /** Powers iOS off and opens the app again, which boots it anew with the switches as they are. */
+    private void restart() {
+        if (DownloadService.running()) {
+            android.widget.Toast.makeText(this, R.string.settings_device_busy, android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.settings_debug_restart)
+                .setMessage(R.string.settings_debug_restart_confirm)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok, (dialog, which) -> {
+                    final android.content.Context app = getApplicationContext();
+                    new Thread(() -> {
+                        Kernel.switchTo(app, Device.current(app));  // powers off, waits for the panel link to go
+                        runOnUiThread(() -> {
+                            startActivity(new android.content.Intent(app, MainActivity.class)
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                                            | android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK));
+                            finish();
+                        });
+                    }, "restart").start();
+                })
+                .show();
     }
 
     /**
