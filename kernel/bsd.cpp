@@ -1586,7 +1586,13 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_bsdthread_terminate: return threads::bsdthread_terminate(c, a);
     case B_workq_open: return Sys::ok();
     case B_workq_kernreturn: return threads::workq_kernreturn(c, a);
-    case B_bsdthread_ctl: return Sys::ok();
+    case B_bsdthread_ctl:
+      // (cmd, arg1, arg2, arg3). BSDTHREAD_CTL_SET_SELF (0x100): the thread's own pthread
+      // priority (arg1), voucher (arg2), and which of them to set (arg3; 0x1 the QoS class).
+      // libdispatch's workers set it as they move between queues of different classes.
+      // The rest (overrides, the parallelism limit) are hints that need no answer here.
+      if (a[0] == 0x100 && (a[3] & 0x1)) threads::set_qos(threads::qos_of_priority(a[1]));
+      return Sys::ok();
     case B___semwait_signal: case B___semwait_signal_nocancel: {
       // (cond_sem, mutex_sem, timeout, relative, tv_sec, tv_nsec): nanosleep and the
       // legacy condition variables.

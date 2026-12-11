@@ -100,6 +100,7 @@ Options accepted by `ikernel` (via `scripts/boot.sh [options]`, `scripts/run.sh`
 | `--scratch DIR` | Separate directory for this run's shared arena, allowing a guest run beside a booted system on the same root |
 | `--gpu SOCKET`, `--gpu-not PROG`, `--gpu-record FILE` | Hardware rendering ([gpu/README.md](../gpu/README.md)): GPU host socket; programs excluded from GPU; replay device answers from a record with no host |
 | `--refresh HZ` | Panel refresh rate (default `60`): caps Core Animation's display beat and requests that refresh rate from Android |
+| `--qos-priority` | Each guest thread's host priority follows its QoS class (background work at nice 10, utility 4, user initiated -2, user interactive -4), as XNU schedules threads by class; needs `RLIMIT_NICE` of 24 or more. Off: every guest thread at the default priority |
 
 ## Panel link & audio link (`tools/panel.py`)
 

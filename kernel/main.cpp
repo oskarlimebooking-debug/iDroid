@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <dirent.h>
 #include <signal.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 #include <cstdio>
@@ -42,7 +43,7 @@ namespace {
 void usage() {
   fprintf(stderr,
           "usage: ikernel --root DIR [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
-          "[--panel-port N] [--refresh HZ] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... "
+          "[--panel-port N] [--refresh HZ] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... [--qos-priority] "
           "[--scratch DIR] [--battery-socket PATH] "
           "/guest/program [args...]\n");
   exit(2);
@@ -133,6 +134,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--gpu-record") && i + 1 < argc) gpu_record = argv[++i];
     else if (!strcmp(argv[i], "--gpu") && i + 1 < argc) gpu_host = argv[++i];
     else if (!strcmp(argv[i], "--gpu-not") && i + 1 < argc) gpu::keep_from(argv[++i]);
+    else if (!strcmp(argv[i], "--qos-priority")) threads::g_qos_priority = true;
     else if (!strcmp(argv[i], "--scratch") && i + 1 < argc) scratch = argv[++i];
     else if (!strcmp(argv[i], "--only") && i + 1 < argc) snprintf(g_log_only, sizeof g_log_only, "%s", argv[++i]);
     else usage();
@@ -143,6 +145,17 @@ int main(int argc, char** argv) {
   snprintf(g_exe_path, sizeof g_exe_path, "%s", program);
 
   log_init();
+  if (threads::g_qos_priority) {
+    // A thread lowered for background work has to come back to the default, and a
+    // user-interactive one goes below it (nice -4): both need RLIMIT_NICE of 24 or more
+    // (Android gives its apps 40). Without it the priorities stay as they are.
+    rlimit nice{};
+    if (getrlimit(RLIMIT_NICE, &nice) != 0 || (nice.rlim_cur != RLIM_INFINITY && nice.rlim_cur < 24)) {
+      threads::g_qos_priority = false;
+      logf("ikernel: --qos-priority: RLIMIT_NICE %llu allows no return to the default priority; off",
+           (unsigned long long)nice.rlim_cur);
+    }
+  }
   if (scratch) path::set_shm_parent(scratch);
   path::set_root(root);
   {

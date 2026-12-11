@@ -25,6 +25,8 @@
 #include "shm.h"
 #include "vm.h"
 
+namespace idroid { extern char g_exe_path[1024]; }
+
 namespace idroid::ipc {
 namespace {
 
@@ -1827,7 +1829,7 @@ static uint64_t not_a_semaphore(uint32_t name) {
   return e->send_urefs ? 20 : 17;
 }
 
-uint64_t semaphore_destroy(uint32_t name) {
+static uint64_t semaphore_destroy_raw(uint32_t name) {
   IpcHold h;
   Port* p = semaphore_port(name);
   if (!p || p->owner_task != g_task) return 15;
@@ -1838,7 +1840,7 @@ uint64_t semaphore_destroy(uint32_t name) {
   return 0;
 }
 
-uint64_t semaphore_signal(uint32_t name, bool all) {
+static uint64_t semaphore_signal_raw(uint32_t name, bool all) {
   IpcHold h;
   Port* p = semaphore_port(name);
   if (!p) return not_a_semaphore(name);
@@ -1854,7 +1856,7 @@ uint64_t semaphore_signal(uint32_t name, bool all) {
   return 0;
 }
 
-uint64_t semaphore_wait(uint32_t name, int64_t timeout_ns) {
+static uint64_t semaphore_wait_raw(uint32_t name, int64_t timeout_ns) {
   auto now = [] {
     timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
@@ -1891,6 +1893,34 @@ uint64_t semaphore_wait(uint32_t name, int64_t timeout_ns) {
     shm::wait(&p->seq, seq, left);
     p->waiters.fetch_sub(1, std::memory_order_relaxed);
   }
+}
+
+// libdispatch takes any answer of a semaphore call but success, KERN_ABORTED (14) and a timed
+// wait's KERN_OPERATION_TIMED_OUT (49) for a bug of its own and ends the process ("BUG IN
+// LIBDISPATCH: mach semaphore API failure", or "Use-after-free of dispatch_semaphore_t" for
+// KERN_INVALID_NAME). Which call, on what name, answered what: said without --log, at most 8
+// times a process, so that the crash it ends in can be traced.
+static uint64_t semaphore_said(const char* call, uint32_t name, uint64_t kr) {
+  if (kr == 0 || kr == 14 || kr == 49) return kr;
+  static std::atomic<int> pid{0};
+  static std::atomic<uint32_t> said{0};
+  if (pid.exchange(getpid()) != getpid()) said = 0;
+  if (++said > 8) return kr;
+  const char* base = strrchr(g_exe_path, '/');
+  logf("ikernel: %s: %s(%#x) -> %llu%s", base ? base + 1 : g_exe_path, call, name, (unsigned long long)kr,
+       said == 8 ? " (no more of these from this process)" : "");
+  return kr;
+}
+
+uint64_t semaphore_destroy(uint32_t name) { return semaphore_said("semaphore_destroy", name, semaphore_destroy_raw(name)); }
+
+uint64_t semaphore_signal(uint32_t name, bool all) {
+  return semaphore_said(all ? "semaphore_signal_all" : "semaphore_signal", name, semaphore_signal_raw(name, all));
+}
+
+uint64_t semaphore_wait(uint32_t name, int64_t timeout_ns) {
+  return semaphore_said(timeout_ns >= 0 ? "semaphore_timedwait" : "semaphore_wait", name,
+                        semaphore_wait_raw(name, timeout_ns));
 }
 
 // Eventlinks (os_eventlink: the real-time threads of Core Audio's out-of-process converters):

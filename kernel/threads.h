@@ -23,8 +23,19 @@ struct Registration {
 };
 extern Registration g_reg;
 
-// Starts a host thread that enters guest code with these registers.
-void spawn(const GuestRegs& r, uint32_t thread_port);
+// Starts a host thread that enters guest code with these registers; `qos`, a THREAD_QOS_*
+// class the new thread starts at (0: the creating thread's, which a host thread inherits).
+void spawn(const GuestRegs& r, uint32_t thread_port, uint32_t qos = 0);
+
+// --qos-priority: each host thread's priority follows its guest thread's QoS class, as XNU
+// schedules a thread by its class: background work gives way to what draws. Off, every guest
+// thread runs at the host's default priority.
+extern bool g_qos_priority;
+// The THREAD_QOS_* class (1 maintenance ... 6 user interactive) of a pthread priority; 0
+// where it has none.
+uint32_t qos_of_priority(uint64_t pp);
+// Gives this host thread the priority of QoS class `qos` (with --qos-priority).
+void set_qos(uint32_t qos);
 
 trap::Sys bsdthread_create(trap::Ctx& c, const uint64_t* a);
 trap::Sys bsdthread_terminate(trap::Ctx& c, const uint64_t* a);

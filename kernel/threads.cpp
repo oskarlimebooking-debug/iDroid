@@ -4,6 +4,7 @@
 
 #include <linux/futex.h>
 #include <pthread.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -26,6 +27,32 @@
 namespace idroid::threads {
 
 Registration g_reg;
+bool g_qos_priority = false;
+
+uint32_t qos_of_priority(uint64_t pp) {
+  uint32_t qos_bits = static_cast<uint32_t>((pp >> 8) & 0x3fff);
+  return qos_bits ? static_cast<uint32_t>(__builtin_ctz(qos_bits)) + 1 : 0;
+}
+
+void set_qos(uint32_t qos) {
+  if (!g_qos_priority || qos > 6) return;
+  // XNU's base priority of each class (maintenance and background 4, utility 20, default and
+  // legacy 31, user initiated 37, user interactive 47) as a Linux nice value about the
+  // default's 0. Under load a background thread then gets about a tenth of a default thread's
+  // share of a core, and a user-interactive one (Core Animation's, an app's main thread at
+  // work) a little more. Idle cores take any of them alike.
+  static constexpr int kNice[7] = {0, 10, 10, 4, 0, -2, -4};
+  thread_local int now = INT_MIN;  // this thread's nice, once read
+  const int want = kNice[qos];
+  const id_t tid = static_cast<id_t>(syscall(SYS_gettid));
+  if (now == INT_MIN) {
+    errno = 0;
+    int p = getpriority(PRIO_PROCESS, tid);
+    now = p == -1 && errno ? INT_MIN + 1 : p;  // a new thread has its creator's
+  }
+  if (now == want) return;
+  if (setpriority(PRIO_PROCESS, tid, want) == 0) now = want;
+}
 
 namespace {
 
@@ -39,6 +66,7 @@ struct Start {
   uint32_t port;
   uint32_t kevent_flags = 0;  // workqueue start: registers are built on the new thread
   Worker* worker = nullptr;
+  uint32_t qos = 0;  // a pthread's class from its attributes (0: its creator's)
 };
 void park_until_request(Worker* w);
 bool wq_start_regs(Worker* w, uint32_t flags, GuestRegs* r);
@@ -49,6 +77,7 @@ void* host_thread_main(void* arg) {
   ThreadHost* th = thread_prepare();
   th->thread_port = s.port;
   ILOG(kTrap, "  thread port %#x is host tid %d", s.port, th->host_tid);
+  if (s.qos) set_qos(s.qos);
   // XNU writes the thread's port into its TSD slot along with the TSD base.
   auto set_port_slot = [&](const GuestRegs& r) {
     *reinterpret_cast<uint32_t*>(r.x18 + g_reg.mach_thread_self_offset) = s.port;
@@ -198,6 +227,10 @@ bool wq_regs(const Worker& w, uint32_t flags, bool reuse, GuestRegs* out, uint64
   r.x[4] = flags | 0x00200000 /*TSD_BASE_SET*/ | (reuse ? 0x00020000 /*REUSE*/ : 0);
   r.x18 = self + g_reg.tsd_offset;
   *out = r;
+  // On the worker itself (its start, or its return for more work): the class of the request
+  // it now runs, which XNU gives the thread as it takes the request. The event manager has
+  // none, and runs at the default's.
+  set_qos((flags & 0x00004000 /*PRIO_QOS*/) ? (flags & 0xfff) : 4);
   return true;
 }
 
@@ -382,8 +415,9 @@ void kevent_request(bool manager) {
                                : (0x00040000 | 0x00004000 | 4 | kFlagKevent)});
 }
 
-void spawn(const GuestRegs& r, uint32_t port) {
+void spawn(const GuestRegs& r, uint32_t port, uint32_t qos) {
   auto* s = new Start{r, port};
+  s->qos = qos;
   pthread_attr_t attr;
   pthread_attr_init(&attr);
   pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
@@ -413,7 +447,10 @@ trap::Sys bsdthread_create(trap::Ctx& c, const uint64_t* a) {
   // The port is in the new thread's TSD before the call returns: pthread_join reads it
   // to tell a running thread from an exited one.
   *reinterpret_cast<uint32_t*>(r.x18 + g_reg.mach_thread_self_offset) = port;
-  spawn(r, port);
+  // PTHREAD_START_QOSCLASS: the class from the thread's attributes, as a pthread priority
+  // in the flags' low 24 bits (PTHREAD_START_QOSCLASS_MASK). Without it the thread has its
+  // creator's, as the host thread's priority is.
+  spawn(r, port, (flags & 0x08000000) ? qos_of_priority(flags & 0x00ffffff) : 0);
   ILOG(kTrap, "  bsdthread_create: port %#x pthread %#llx sig %#llx flags %#x", port,
        (unsigned long long)a[3], (unsigned long long)*reinterpret_cast<uint64_t*>(a[3]), flags);
   return trap::Sys::ok(a[3]);

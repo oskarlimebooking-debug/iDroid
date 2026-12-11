@@ -128,6 +128,16 @@ bool layout_rows(uint64_t width, uint64_t height, uint64_t ew, uint64_t eh, uint
     uint64_t row_bytes;
     if (__builtin_mul_overflow(columns, bytes, &row_bytes) || row_bytes > UINT64_MAX - 63) return false;
     stride = align(row_bytes, 64);
+    // A creator that gives the size and no row stride counted its rows into that size itself
+    // (cameracaptured asks for 360x1 'A008' in 360 bytes, 514x514 'RGBA' in 0x105028): where
+    // rows of 64 bytes would not fit, rows of 16 bytes, else of the row's own bytes. Refused,
+    // the creator's picture is never made.
+    static constexpr uint64_t kNarrower[] = {16, 1};
+    for (uint64_t narrower : kNarrower) {
+      uint64_t extent;
+      if (!size || (!__builtin_mul_overflow(rows, stride, &extent) && extent <= size)) break;
+      stride = align(row_bytes, narrower);
+    }
   }
   uint64_t extent;
   if (__builtin_mul_overflow(rows, stride, &extent)) return false;
