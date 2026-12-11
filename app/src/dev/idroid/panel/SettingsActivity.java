@@ -339,7 +339,7 @@ public final class SettingsActivity extends Activity {
         java.io.File noGpu = new java.io.File(home, "no-gpu"), cameraOff = new java.io.File(home, Gpu.CAMERA_OFF);
         row(g, getString(R.string.settings_debug_gpu), getString(noGpu.exists() ? R.string.settings_off : R.string.settings_on),
                 v -> { flip(noGpu); go(Page.MAIN); });
-        row(g, getString(R.string.settings_debug_camera_gpu), getString(cameraOff.exists() ? R.string.settings_off : R.string.settings_on),
+        row(g, getString(R.string.settings_debug_camera_gpu), getString(cameraOff.exists() ? R.string.settings_debug_camera_off : R.string.settings_on),
                 v -> { flip(cameraOff); go(Page.MAIN); });
         row(g, getString(R.string.settings_debug_ikernel_args), argsDetail(new java.io.File(home, "ikernel.args")),
                 v -> editArgs(new java.io.File(home, "ikernel.args"), R.string.settings_debug_ikernel_args));

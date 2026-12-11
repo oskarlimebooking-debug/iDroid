@@ -319,8 +319,10 @@ final class Gpu {
         Collections.addAll(o, "--gpu", SOCKET);
         File cameraProvider = new File(home, "root/System/Library/MediaCapture/ISP.mediacapture");
         // A file gpu-camera-off beside the root (the settings' debugging switch) does the same with
-        // the camera's provider there: on some GPUs cameracaptured's work alone fills the host
-        // (hundreds of object creates and submits a second), and every frame waits behind it.
+        // the camera's provider there. A boot's first seconds are then lighter: cameracaptured
+        // makes thousands of compute pipelines as it starts (some 800 a second for several
+        // seconds). But the daemon cannot run without a Metal device ("Output can't be nil"):
+        // launchd starts it again whenever something asks for the camera, and iOS has no camera.
         if (!cameraProvider.isFile() || new File(home, CAMERA_OFF).exists())
             Collections.addAll(o, "--gpu-not", "cameracaptured");
         Collections.addAll(o, "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",

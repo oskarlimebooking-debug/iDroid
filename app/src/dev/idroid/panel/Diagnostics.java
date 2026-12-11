@@ -90,12 +90,19 @@ final class Diagnostics {
         section(s, "gpu-host.log, what the host does (last of those lines)");
         s.append(grepTail(hostLog, 32L << 20, HOST, compact ? 24 : 240, compact ? 360 : 700));
 
-        section(s, "the app's processes, busiest first (name from /proc: iOS's own)");
+        section(s, "the app's processes, busiest over the last second (name from /proc: iOS's own)");
         s.append(processes(compact ? 16 : 1000));
+        section(s, "CPU clocks and temperatures (is the phone holding back?)");
+        s.append(heat(compact));
+
+        File ikernel = new File(home, "ikernel.log");
+        section(s, "iOS processes that crashed (ikernel.log's last 32 MB), most first");
+        s.append(crashes(ikernel, compact ? 12 : 100));
+        section(s, "camera");
+        s.append(camera(c, home, hostLog, compact));
         section(s, "the GPU host's threads (ps -T)");
         s.append(hostThreads(compact));
 
-        File ikernel = new File(home, "ikernel.log");
         section(s, "ikernel.log, lines about the GPU, frames and failures (last of them, from its last 32 MB)");
         s.append(grepTail(ikernel, 32L << 20, NOTABLE, compact ? 40 : 480, compact ? 240 : 400));
         section(s, "ikernel.log, tail without its trace lines");
@@ -259,45 +266,226 @@ final class Diagnostics {
     }
 
     /**
-     * The app's processes, busiest first, at most `count`: CPU (ps), memory and mappings (from
-     * /proc: an app sees its own). The name is /proc's, which for ikernel's processes is iOS's
-     * program. The GPU's host ended once with "mprotect failed ... Out of memory", which a process
-     * meets at the kernel's limit of mappings as well as when memory runs out.
+     * The app's processes, busiest first, at most `count`: the CPU each used over the last second
+     * (two readings of /proc/PID/stat a second apart; ps's %CPU is the average since the process
+     * began, which says little of now), memory and mappings (from /proc: an app sees its own). The
+     * name is /proc's, which for ikernel's processes is iOS's program. First, how long iOS has run:
+     * at the start of a boot the daemons warm up (cameracaptured makes thousands of pipelines).
      */
     private static String processes(int count) {
-        java.util.Map<String, Double> cpu = new java.util.HashMap<>();
-        for (String line : run(256 << 10, "ps", "-A", "-o", "PID,PCPU").split("\n")) {
-            String[] f = line.trim().split("\\s+");
-            if (f.length < 2) continue;
-            try {
-                cpu.put(f[0], Double.parseDouble(f[1]));
-            } catch (NumberFormatException e) {
-                // the header
-            }
-        }
         File[] entries = new File("/proc").listFiles();
         if (entries == null) return "(cannot list /proc)\n";
         int uid = android.os.Process.myUid();
-        java.util.List<String[]> rows = new java.util.ArrayList<>();
+        java.util.List<File> own = new java.util.ArrayList<>();
+        java.util.Map<File, Long> before = new java.util.HashMap<>();
+        long ikernelStart = Long.MAX_VALUE;
         for (File e : entries) {
             if (!e.getName().matches("\\d+")) continue;
             String status = readSmall(new File(e, "status"));
             if (status == null || !status.matches("(?s).*\\nUid:\\s+" + uid + "\\s.*")) continue;
-            Double c = cpu.get(e.getName());
-            rows.add(new String[] {String.valueOf(c == null ? 0 : c), e.getName(), field(status, "Name"),
+            own.add(e);
+            long[] t = ticks(e);
+            if (t == null) continue;
+            before.put(e, t[0]);
+            String cmd = readSmall(new File(e, "cmdline"));
+            if (cmd != null && cmd.split("\0")[0].endsWith("/libikernel.so")) ikernelStart = Math.min(ikernelStart, t[1]);
+        }
+        long from = android.os.SystemClock.elapsedRealtime();
+        try {
+            Thread.sleep(1000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        double seconds = (android.os.SystemClock.elapsedRealtime() - from) / 1000.0;
+        long hz = android.system.Os.sysconf(android.system.OsConstants._SC_CLK_TCK);
+        if (hz <= 0) hz = 100;
+        java.util.List<String[]> rows = new java.util.ArrayList<>();
+        double total = 0;
+        for (File e : own) {
+            String status = readSmall(new File(e, "status"));
+            long[] t = ticks(e);
+            Long b = before.get(e);
+            if (status == null || t == null || b == null) continue;
+            double pct = (t[0] - b) * 100.0 / hz / seconds;
+            total += pct;
+            rows.add(new String[] {String.format(Locale.ROOT, "%.1f", pct), e.getName(), field(status, "Name"),
                     field(status, "VmRSS"), field(status, "VmSwap"), field(status, "Threads"), lineCount(new File(e, "maps"))});
         }
         rows.sort((a, b) -> Double.compare(Double.parseDouble(b[0]), Double.parseDouble(a[0])));
-        StringBuilder s = new StringBuilder("%CPU pid name: RSS swap threads mappings\n");
-        double total = 0;
-        for (String[] r : rows) total += Double.parseDouble(r[0]);
+        StringBuilder s = new StringBuilder();
+        if (ikernelStart != Long.MAX_VALUE)
+            s.append("iOS has run for ").append(from / 1000 - ikernelStart / hz).append(" s (its first ikernel's age)\n");
+        s.append("%CPU pid name: RSS swap threads mappings\n");
         for (int i = 0; i < Math.min(count, rows.size()); i++) {
             String[] r = rows.get(i);
             s.append(r[0]).append(' ').append(r[1]).append(' ').append(r[2]).append(": ")
                     .append(r[3]).append(' ').append(r[4]).append(' ').append(r[5]).append(' ').append(r[6]).append('\n');
         }
         if (rows.size() > count) s.append("[and ").append(rows.size() - count).append(" more]\n");
-        s.append(rows.size()).append(" processes, ").append(Math.round(total)).append("% CPU in all\n");
+        s.append(rows.size()).append(" processes, ").append(Math.round(total)).append("% CPU in all (100% is one core)\n");
+        return s.toString();
+    }
+
+    /** A process's CPU time (utime + stime) and its start, in clock ticks since boot; null if gone. */
+    private static long[] ticks(File proc) {
+        String stat = readSmall(new File(proc, "stat"));
+        if (stat == null) return null;
+        int close = stat.lastIndexOf(')');  // the name, in parentheses, may hold spaces
+        if (close < 0) return null;
+        String[] f = stat.substring(close + 2).trim().split("\\s+");
+        // f[0] is field 3 (state): utime is field 14, stime 15, starttime 22.
+        try {
+            return new long[] {Long.parseLong(f[11]) + Long.parseLong(f[12]), Long.parseLong(f[19])};
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Each core's clock against its most, and the hottest thermal zones: a phone that heats up
+     * lowers its clocks, and iOS's frames slow with them. What the system does not let an app
+     * read is said so.
+     */
+    private static String heat(boolean compact) {
+        StringBuilder s = new StringBuilder("cores (MHz now/most):");
+        boolean any = false;
+        for (int i = 0; i < 16; i++) {
+            File d = new File("/sys/devices/system/cpu/cpu" + i + "/cpufreq");
+            if (!new File("/sys/devices/system/cpu/cpu" + i).isDirectory()) break;
+            String now = readSmall(new File(d, "scaling_cur_freq")), most = readSmall(new File(d, "cpuinfo_max_freq"));
+            String cap = readSmall(new File(d, "scaling_max_freq"));
+            s.append(' ').append(i).append(':').append(mhz(now)).append('/').append(mhz(most));
+            if (cap != null && most != null && !cap.trim().equals(most.trim())) s.append(" (held to ").append(mhz(cap)).append(')');
+            any |= now != null;
+        }
+        s.append(any ? "\n" : " (not readable)\n");
+        File[] zones = new File("/sys/class/thermal").listFiles((d, n) -> n.startsWith("thermal_zone"));
+        java.util.List<String[]> hot = new java.util.ArrayList<>();
+        if (zones != null)
+            for (File z : zones) {
+                String type = readSmall(new File(z, "type")), temp = readSmall(new File(z, "temp"));
+                if (type == null || temp == null) continue;
+                try {
+                    long t = Long.parseLong(temp.trim());
+                    if (t > 1000) t /= 1000;  // millidegrees
+                    if (t > 0 && t < 150) hot.add(new String[] {String.valueOf(t), type.trim()});
+                } catch (NumberFormatException e) {
+                    // not a number
+                }
+            }
+        hot.sort((a, b) -> Integer.parseInt(b[0]) - Integer.parseInt(a[0]));
+        if (hot.isEmpty()) return s.append("temperatures: not readable\n").toString();
+        s.append("hottest zones (°C):");
+        for (int i = 0; i < Math.min(compact ? 8 : 40, hot.size()); i++)
+            s.append(' ').append(hot.get(i)[1]).append('=').append(hot.get(i)[0]);
+        return s.append('\n').toString();
+    }
+
+    private static String mhz(String khz) {
+        if (khz == null) return "?";
+        try {
+            return String.valueOf(Long.parseLong(khz.trim()) / 1000);
+        } catch (NumberFormatException e) {
+            return "?";
+        }
+    }
+
+    /** ikernel's lines that say a guest process ends, and the messages they carry. */
+    private static final Pattern CRASH = Pattern.compile(
+            "^ikernel: (?:guest (.+?) \\((/\\S+) pid (\\d+)\\)|(\\w+_with_payload) \\(pid (\\d+) (\\S+)\\))");
+    private static final Pattern MESSAGE = Pattern.compile("^\\s+(\\S+)'s message: (.*)$");
+
+    /**
+     * The guest processes that crashed, by program: how often, in how many processes, how, and the
+     * message the last one left (an exception's reason, an assertion). A daemon that crashes again
+     * and again costs launchd, logd and the crash reporter each time.
+     */
+    private static String crashes(File log, int count) {
+        if (!log.isFile()) return "(no " + log.getName() + ")\n";
+        final class Seen {
+            int times;
+            java.util.Set<String> pids = new java.util.HashSet<>();
+            java.util.Map<String, Integer> how = new java.util.TreeMap<>();
+            String message = "";
+        }
+        java.util.Map<String, Seen> by = new java.util.HashMap<>();
+        java.util.Map<String, Integer> messages = new java.util.HashMap<>();
+        Seen last = null;
+        boolean fresh = false;
+        try (RandomAccessFile r = new RandomAccessFile(log, "r")) {
+            long len = r.length(), from = Math.max(0, len - (32L << 20));
+            r.seek(from);
+            java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(
+                    new java.io.FileInputStream(r.getFD()), StandardCharsets.UTF_8), 64 << 10);
+            if (from > 0) in.readLine();
+            for (String line; (line = in.readLine()) != null; ) {
+                java.util.regex.Matcher m = CRASH.matcher(line);
+                if (m.find()) {
+                    String path = m.group(2) != null ? m.group(2) : m.group(6);
+                    String pid = m.group(3) != null ? m.group(3) : m.group(5);
+                    String how = m.group(1) != null ? m.group(1).trim() : m.group(4);
+                    String name = path.substring(path.lastIndexOf('/') + 1);
+                    last = by.computeIfAbsent(name, k -> new Seen());
+                    last.times++;
+                    last.pids.add(pid);
+                    last.how.merge(how, 1, Integer::sum);
+                    fresh = true;
+                    continue;
+                }
+                java.util.regex.Matcher msg = MESSAGE.matcher(line);
+                if (msg.find()) {
+                    String text = msg.group(2).length() > 140 ? msg.group(2).substring(0, 140) + "..." : msg.group(2);
+                    messages.merge(text, 1, Integer::sum);
+                    // The crash's first message is its reason; abort's own says nothing more.
+                    if (last != null && fresh && !text.startsWith("abort() called")) {
+                        last.message = text;
+                        fresh = false;
+                    }
+                } else if (!line.startsWith("  ")) {
+                    last = null;
+                }
+            }
+        } catch (IOException e) {
+            return "(cannot read " + log.getName() + ": " + e + ")\n";
+        }
+        if (by.isEmpty()) return "(none)\n";
+        java.util.List<java.util.Map.Entry<String, Seen>> all = new java.util.ArrayList<>(by.entrySet());
+        all.sort((a, b) -> b.getValue().times - a.getValue().times);
+        StringBuilder s = new StringBuilder("times processes program: how; the last one's reason\n");
+        for (int i = 0; i < Math.min(count, all.size()); i++) {
+            Seen v = all.get(i).getValue();
+            s.append(v.times).append(' ').append(v.pids.size()).append(' ').append(all.get(i).getKey()).append(": ")
+                    .append(v.how).append(v.message.isEmpty() ? "" : "; " + v.message).append('\n');
+        }
+        if (all.size() > count) s.append("[and ").append(all.size() - count).append(" more programs]\n");
+        java.util.List<java.util.Map.Entry<String, Integer>> often = new java.util.ArrayList<>(messages.entrySet());
+        often.sort((a, b) -> b.getValue() - a.getValue());
+        s.append("messages, most often first:\n");
+        for (int i = 0; i < Math.min(6, often.size()); i++)
+            s.append("  ").append(often.get(i).getValue()).append("x ").append(often.get(i).getKey()).append('\n');
+        return s.toString();
+    }
+
+    /** gpu-host.log's and the GPU library's lines about the camera's process, and what the translator refused. */
+    private static final Pattern CAMERA_HOST = Pattern.compile("cameracaptured|refused it|not built|rt-refused");
+
+    /**
+     * What the iOS camera has: Android's permission, the lenses the app offered iOS, whether the
+     * daemon may use the GPU, and what the GPU's host did for it and refused it (a pipeline the
+     * translator does not make leaves the camera's picture blank, or the daemon fails).
+     */
+    private static String camera(Context c, File home, File hostLog, boolean compact) {
+        StringBuilder s = new StringBuilder();
+        s.append("Android camera permission: ")
+                .append(c.checkSelfPermission(android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                        ? "granted" : "not granted").append('\n');
+        s.append("camera provider in root: ")
+                .append(new File(home, "root/System/Library/MediaCapture/ISP.mediacapture").isFile())
+                .append("; cameracaptured on the GPU: ").append(!new File(home, Gpu.CAMERA_OFF).exists()).append('\n');
+        String caps = readSmall(new File(home, "camera-capabilities.json"));
+        s.append("camera-capabilities.json: ").append(caps == null ? "(none)" : caps.trim()).append('\n');
+        s.append("gpu-host.log about it:\n");
+        s.append(grepTail(hostLog, 32L << 20, CAMERA_HOST, compact ? 30 : 300, compact ? 420 : 900));
         return s.toString();
     }
 
