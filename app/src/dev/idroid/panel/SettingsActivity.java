@@ -156,6 +156,7 @@ public final class SettingsActivity extends Activity {
         row(g, getString(R.string.settings_feedback), getString(R.string.settings_feedback_detail), v -> feedback());
         logsDetail = row(g, getString(R.string.settings_logs), getString(R.string.settings_logs_detail), v -> shareLogs());
         if (collecting) logsDetail.setText(R.string.logs_collecting);
+        row(g, getString(R.string.settings_diagnostics), getString(R.string.settings_diagnostics_detail), v -> diagnostics());
         g = group(null);
         row(g, getString(R.string.settings_about), null, v -> go(Page.ABOUT));
         row(g, getString(R.string.settings_licenses), null, v -> go(Page.LICENSES));
@@ -324,6 +325,48 @@ public final class SettingsActivity extends Activity {
                 if (z != null) LogShare.share(this, z);
             });
         }, "logs").start();
+    }
+
+    /**
+     * The logs as one text (Diagnostics), for a report made from the phone alone: copied to
+     * the clipboard, or shared as a .txt file. Collected on a thread of its own.
+     */
+    private void diagnostics() {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.settings_diagnostics)
+                .setMessage(R.string.diagnostics_message)
+                .setPositiveButton(R.string.diagnostics_copy, (d, w) -> diagnostics(true))
+                .setNeutralButton(R.string.diagnostics_share, (d, w) -> diagnostics(false))
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void diagnostics(boolean copy) {
+        android.widget.Toast.makeText(this, R.string.logs_collecting, android.widget.Toast.LENGTH_SHORT).show();
+        final android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            String text;
+            try {
+                text = Diagnostics.collect(app, copy);
+            } catch (RuntimeException e) {
+                text = "Could not collect: " + e;
+            }
+            final String t = text;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                try {
+                    if (copy) {
+                        Diagnostics.copy(this, t);
+                        android.widget.Toast.makeText(this, R.string.diagnostics_copied, android.widget.Toast.LENGTH_LONG).show();
+                    } else {
+                        Diagnostics.share(this, t);
+                    }
+                } catch (IOException | RuntimeException e) {
+                    android.widget.Toast.makeText(this, getString(R.string.logs_failed, String.valueOf(e.getMessage())),
+                            android.widget.Toast.LENGTH_LONG).show();
+                }
+            });
+        }, "diagnostics").start();
     }
 
     /**

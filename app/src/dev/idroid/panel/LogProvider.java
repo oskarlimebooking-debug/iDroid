@@ -44,7 +44,8 @@ public final class LogProvider extends ContentProvider {
 
     @Override
     public String getType(Uri uri) {
-        return "application/zip";
+        String name = uri.getLastPathSegment();
+        return name != null && name.endsWith(".txt") ? "text/plain" : "application/zip";
     }
 
     @Override
