@@ -106,6 +106,8 @@ final class Diagnostics {
         s.append(crashes(ikernel, compact ? 12 : 100));
         section(s, "camera");
         s.append(camera(c, home, hostLog, compact));
+        section(s, "widgets and wallpaper (their daemons, the job cache)");
+        s.append(daemons(home));
         section(s, "the GPU host's threads (ps -T)");
         s.append(hostThreads(compact));
 
@@ -679,6 +681,33 @@ final class Diagnostics {
         s.append("camera-capabilities.json: ").append(caps == null ? "(none)" : caps.trim()).append('\n');
         s.append("gpu-host.log about it:\n");
         s.append(grepTail(hostLog, 32L << 20, CAMERA_HOST, compact ? 30 : 300, compact ? 420 : 900));
+        return s.toString();
+    }
+
+    /** iOS daemons the widgets and the wallpaper need, by their /proc name. */
+    private static final String[] DAEMONS = {"chronod", "linkd", "PosterBoard", "SpringBoard", "launchd"};
+
+    /**
+     * Whether the daemons the Home Screen's widgets and wallpaper need run, and what the job
+     * cache's prune (fwprep job, before each boot) last said and stamped.
+     */
+    private static String daemons(File home) {
+        StringBuilder s = new StringBuilder();
+        java.util.Map<String, Integer> running = new java.util.HashMap<>();
+        for (File e : ownProcesses()) {
+            String status = readSmall(new File(e, "status"));
+            if (status == null) continue;
+            String name = field(status, "Name");
+            running.merge(name, 1, Integer::sum);
+        }
+        s.append("running:");
+        for (String d : DAEMONS) s.append(' ').append(d).append('=').append(running.getOrDefault(d, 0));
+        s.append('\n');
+        String stamp = readSmall(new File(home, "root/System/Library/xpc/.launchd.pruned"));
+        s.append("job cache stamp: ").append(stamp == null ? "(none)" : stamp.trim()).append('\n');
+        String job = readSmall(new File(home, "fwprep-job.log"));
+        if (job != null && job.length() > 1200) job = "..." + job.substring(job.length() - 1200);
+        s.append("fwprep-job.log: ").append(job == null ? "(none)" : job.trim().isEmpty() ? "(empty: nothing to say)" : "\n" + job.trim()).append('\n');
         return s.toString();
     }
 

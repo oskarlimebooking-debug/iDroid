@@ -15,7 +15,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v8\n"
+const launchdPruneVersion = "p1-2-v8-linkd\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -143,7 +143,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.ospredictiond",
 	"com.apple.intelligentroutingd",
 	"com.apple.milod",
-	"com.apple.linkd",
 
 	// Cellular / Telephony / FaceTime / iMessage / Voicemail.
 	"com.apple.CommCenter",
@@ -276,6 +275,12 @@ var launchdDisabledLabels = []string{
 //	com.apple.mobile.lockdown: lockdownd keeps the device's name (DeviceName in its
 //	data_ark.plist); Settings' About > Name sets it over /var/run/lockdown.sock, the local
 //	socket launchd makes for it, and without it a new name is not kept.
+//	com.apple.linkd: App Intents' registry (LinkServices), on demand. A Control widget hands
+//	its action to WidgetKit as an AppIntent, made into a CHSIntentReference from the action's
+//	metadata, which linkd serves; with linkd gone the reference is nil with no error to carry
+//	("Can't create CHSIntentReference from StartTimerControlIntent: nilError") and the
+//	CalculatorWidget, BarcodeScannerWidgetExtension, WorldClockWidget and
+//	LauncherControlExtension trap, three rounds of four, with chronod already running.
 var launchdReenabledLabels = []string{
 	"com.apple.videocodecd",
 	"com.apple.nanoregistryd",
@@ -285,6 +290,7 @@ var launchdReenabledLabels = []string{
 	"com.apple.chronod",
 	"com.apple.locationd",
 	"com.apple.mobile.lockdown",
+	"com.apple.linkd",
 }
 
 // Poster (wallpaper) AppExtensions removed from launchd.plist's AppExtensions table. None:
