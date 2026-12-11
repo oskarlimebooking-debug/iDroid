@@ -123,6 +123,7 @@ final class Setup {
      * The Linux release ikernel needs, as 5.x: 5.13 where the processor has pointer
      * authentication (PR_PAC_SET_ENABLED_KEYS turns its keys off), 5.10 otherwise: what else
      * ikernel uses is older (pidfd_getfd, 5.6, with a fallback). Not tried below 6.1.
+     * Android's common 5.10 kernels carry PR_PAC_SET_ENABLED_KEYS too: kernelOk asks the kernel.
      */
     static int kernelMinor(boolean pauth) {
         return pauth ? 13 : 10;
@@ -132,11 +133,25 @@ final class Setup {
         String[] v = kernelRelease().split("[.-]");
         try {
             int major = Integer.parseInt(v[0]), minor = Integer.parseInt(v[1]);
-            return major > 5 || (major == 5 && minor >= kernelMinor(pauth));
+            if (major > 5 || (major == 5 && minor >= kernelMinor(pauth))) return true;
+            // Below 5.13 with PAuth: the release says too little, so ask whether the keys can be turned off.
+            return pauth && major == 5 && minor >= kernelMinor(false) && pacKeysSwitchable();
         } catch (RuntimeException e) {
             return true;
         }
     }
+
+    /** Whether the kernel has PR_PAC_SET_ENABLED_KEYS (app/jni/display.c); false where that cannot be told. */
+    private static boolean pacKeysSwitchable() {
+        if (!DisplayLink.LOADED) return false;
+        try {
+            return pacKeysSwitchable0();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static native boolean pacKeysSwitchable0();
 
     static long totalMemory(Context c) {
         ActivityManager.MemoryInfo m = new ActivityManager.MemoryInfo();
