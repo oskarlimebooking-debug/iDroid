@@ -45,7 +45,7 @@ void usage() {
   fprintf(stderr,
           "usage: ikernel --root DIR [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
           "[--panel-port N] [--refresh HZ] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... [--qos-priority] "
-          "[--scratch DIR] [--battery-socket PATH] "
+          "[--scratch DIR] [--battery-socket PATH] [--only PROG,...] [--guest-env K=V]... [--all-env K=V]... "
           "/guest/program [args...]\n");
   exit(2);
 }
@@ -100,6 +100,10 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "-e") && i + 1 < argc && nenv < 62) envs[nenv++] = argv[++i];
     else if (!strcmp(argv[i], "--guest-env") && i + 1 < argc && proc::g_nguest_env < 16)
       proc::g_guest_env[proc::g_nguest_env++] = argv[++i];
+    else if (!strcmp(argv[i], "--all-env") && i + 1 < argc && proc::g_nguest_env < 16) {
+      proc::g_guest_env_all[proc::g_nguest_env] = true;
+      proc::g_guest_env[proc::g_nguest_env++] = argv[++i];
+    }
     else if (!strcmp(argv[i], "--probe-after") && i + 1 < argc) g_probe_after = static_cast<uint32_t>(atoi(argv[++i]));
     else if (!strcmp(argv[i], "--poke") && i + 1 < argc) {
       char* end;

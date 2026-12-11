@@ -325,11 +325,13 @@ final class Gpu {
         // launchd starts it again whenever something asks for the camera, and iOS has no camera.
         if (!cameraProvider.isFile() || new File(home, CAMERA_OFF).exists())
             Collections.addAll(o, "--gpu-not", "cameracaptured");
-        Collections.addAll(o, "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
-                "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1",
-                "--guest-env", "RB_DISABLE_GPU=1",
-                "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1",
-                "--guest-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
+        // --all-env: every program needs these, also while --only traces one (backboardd,
+        // given none of them, builds a precompiled pipeline the GPU host refuses and aborts).
+        Collections.addAll(o, "--all-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
+                "--all-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1",
+                "--all-env", "RB_DISABLE_GPU=1",
+                "--all-env", "CA_DISABLE_COMPUTE_BLUR=1",
+                "--all-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
         // iOS draws as often as this screen refreshes at its fastest.
         float fastest = 0;
         Display d = c.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
