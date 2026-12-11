@@ -36,7 +36,7 @@ import java.util.regex.Pattern;
  */
 final class Diagnostics {
     private static final Pattern NOTABLE = Pattern.compile(
-            "(?i)gpu|metal|vulkan|turnip|adreno|frames|swap|fps|watchdog|abort|crash|fatal|panic|refus|fail|error|timed? ?out|jetsam|semaphore");
+            "(?i)gpu|metal|vulkan|turnip|adreno|frames|swap|fps|watchdog|abort|crash|fatal|panic|refus|fail|error|timed? ?out|jetsam|semaphore|memory pressure");
     /** gpu-host.log's lines that say what the host does: per second, per client, and what it refused. */
     private static final Pattern HOST = Pattern.compile(
             "calls:|the GPU:|the display|client \\d+ (opened|closed)|refused|error|fail|SIG|lost|reset|out of memory|-> 0x");
@@ -361,14 +361,22 @@ final class Diagnostics {
         StringBuilder s = new StringBuilder();
         int ios = 0;
         boolean host = false;
+        long iosKb = 0, hostKb = 0, appKb = 0;
         for (File e : ownProcesses()) {
             String p = program(e);
-            if (p.endsWith("/libikernel.so")) ios++;
-            if (p.endsWith("/" + Gpu.HOST)) host = true;
+            long kb = meminfoKb(new File(e, "smaps_rollup"), "Pss:");
+            if (p.endsWith("/libikernel.so")) { ios++; iosKb += Math.max(kb, 0); }
+            else if (p.endsWith("/" + Gpu.HOST)) { host = true; hostKb += Math.max(kb, 0); }
+            else appKb += Math.max(kb, 0);
         }
         s.append("iOS processes running: ").append(ios).append("; GPU host running: ").append(host)
                 .append("; started by this app process: ").append(Kernel.started())
                 .append(", ended since: ").append(Kernel.ended()).append('\n');
+        File mi = new File("/proc/meminfo");
+        s.append("memory: ").append(meminfoKb(mi, "MemAvailable:") / 1024).append(" MB available of ")
+                .append(meminfoKb(mi, "MemTotal:") / 1024).append(" (swap free ").append(meminfoKb(mi, "SwapFree:") / 1024)
+                .append(" of ").append(meminfoKb(mi, "SwapTotal:") / 1024).append("); PSS of iOS ").append(iosKb / 1024)
+                .append(" MB, GPU host ").append(hostKb / 1024).append(" MB, this app ").append(appKb / 1024).append(" MB\n");
         long now = System.currentTimeMillis();
         for (String name : new String[] {"ikernel.log", "gpu-host.log"}) {
             File f = new File(home, name);
@@ -392,6 +400,20 @@ final class Diagnostics {
             }
         }
         return s.toString();
+    }
+
+    /** The kB a "Key:   N kB" line of a /proc file gives; -1 where there is none. */
+    static long meminfoKb(File f, String key) {
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(f))) {
+            for (String l; (l = r.readLine()) != null; ) {
+                if (!l.startsWith(key)) continue;
+                String[] w = l.substring(key.length()).trim().split("\\s+");
+                return Long.parseLong(w[0]);
+            }
+        } catch (IOException | RuntimeException e) {
+            // unreadable: none
+        }
+        return -1;
     }
 
     private static String exitReason(int r) {

@@ -29,6 +29,7 @@
 #include "proc.h"
 #include "iokit.h"
 #include "iosurface.h"
+#include "pressure.h"
 #include "memobj.h"
 #include "vm.h"
 
@@ -181,6 +182,7 @@ int main(int argc, char** argv) {
   }
   shm::init();
   battery::init();  // before the first fork: every guest process reads the same report
+  pressure::init();
   iokit::init();
   if (battery_socket && hostlink::serve_battery(battery_socket) && !battery::wait_for_report())
     logf("ikernel: battery link: no initial reading");
@@ -197,6 +199,7 @@ int main(int argc, char** argv) {
   vm::reserve_all();
   install_signal_handlers();
   install_seccomp();
+  pressure::start_reader();  // in this, the first process: the host's memory, read for all
   char* gargv[64];
   int gargc = 0;
   for (int k = i; k < argc && gargc < 63; ++k) gargv[gargc++] = argv[k];

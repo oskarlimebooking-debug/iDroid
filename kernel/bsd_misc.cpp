@@ -17,6 +17,7 @@
 #include "identity.h"
 #include "ipc.h"
 #include "log.h"
+#include "pressure.h"
 #include "proc.h"
 #include "shm.h"
 #include "trap.h"
@@ -235,7 +236,8 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       }
     }
     case B_memorystatus_get_level:
-      if (a[0]) { int32_t lvl = 80; memcpy(gp<uint8_t>(a[0]), &lvl, 4); }
+      // The percentage of memory available, as kern.memorystatus_level (pressure.h).
+      if (a[0]) { int32_t lvl = pressure::percent_free(); memcpy(gp<uint8_t>(a[0]), &lvl, 4); }
       *out = Sys::ok();
       return true;
     case B_proc_rlimit_control:

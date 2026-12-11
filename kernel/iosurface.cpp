@@ -119,30 +119,26 @@ bool local(uint32_t id, Local* out) {
 
 uint64_t align(uint64_t v, uint64_t a) { return (v + a - 1) / a * a; }
 
-// IOSurface reports dimensions in pixels, even when one element stores a tile.
+// IOSurface reports dimensions in pixels, even when one element stores a tile. A size the
+// creator gave needs to hold the last row only up to that row's own bytes, not to its
+// stride: CoreMedia's creators count their rows so (cameracaptured asks for 514x514 'RGBA'
+// with 2080-byte rows in 0x105028 bytes, 2080 x 513 + 2056; for 360x1 'A008' in 360 bytes).
+// `*whole` gets the extent of every row at its full stride.
 bool layout_rows(uint64_t width, uint64_t height, uint64_t ew, uint64_t eh, uint64_t bytes,
-                 uint64_t& stride, uint64_t& size) {
+                 uint64_t& stride, uint64_t& size, uint64_t* whole = nullptr) {
   const uint64_t columns = width / ew + (width % ew != 0);
   const uint64_t rows = height / eh + (height % eh != 0);
-  if (!stride) {
-    uint64_t row_bytes;
-    if (__builtin_mul_overflow(columns, bytes, &row_bytes) || row_bytes > UINT64_MAX - 63) return false;
-    stride = align(row_bytes, 64);
-    // A creator that gives the size and no row stride counted its rows into that size itself
-    // (cameracaptured asks for 360x1 'A008' in 360 bytes, 514x514 'RGBA' in 0x105028): where
-    // rows of 64 bytes would not fit, rows of 16 bytes, else of the row's own bytes. Refused,
-    // the creator's picture is never made.
-    static constexpr uint64_t kNarrower[] = {16, 1};
-    for (uint64_t narrower : kNarrower) {
-      uint64_t extent;
-      if (!size || (!__builtin_mul_overflow(rows, stride, &extent) && extent <= size)) break;
-      stride = align(row_bytes, narrower);
-    }
-  }
+  uint64_t row_bytes;
+  if (__builtin_mul_overflow(columns, bytes, &row_bytes) || row_bytes > UINT64_MAX - 63) return false;
+  if (!stride) stride = align(row_bytes, 64);
   uint64_t extent;
   if (__builtin_mul_overflow(rows, stride, &extent)) return false;
-  if (!size) size = extent;
-  return extent <= size;
+  if (whole) *whole = extent;
+  if (!size) { size = extent; return true; }
+  if (extent <= size) return true;
+  // rows >= 1 here (extent > size > 0); the last row, then, needs only row_bytes.
+  if (row_bytes > stride) return false;
+  return extent - (stride - row_bytes) <= size;
 }
 
 // Fills in what the creator left out, the way IOSurface derives it.
@@ -186,8 +182,11 @@ bool layout(Props& p) {
         default: p.bytes_per_element = 4;
       }
     }
+    uint64_t whole = 0;
     if (!layout_rows(p.width, p.height, p.element_width, p.element_height, p.bytes_per_element,
-                     p.bytes_per_row, p.alloc_size)) return false;
+                     p.bytes_per_row, p.alloc_size, &whole)) return false;
+    // Mapped to the end of the last row's stride, for what reads the surface whole.
+    if (whole > p.alloc_size) p.alloc_size = whole;
   }
   if (!p.alloc_size) p.alloc_size = vm::kPage;
   if (p.alloc_size > (1ull << 31)) return false;

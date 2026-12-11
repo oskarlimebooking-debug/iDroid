@@ -21,6 +21,7 @@
 #include "ipc.h"
 #include "lock.h"
 #include "log.h"
+#include "pressure.h"
 #include "proc.h"
 #include "shm.h"
 #include "signals.h"
@@ -78,7 +79,7 @@ struct Knote {
   bool sock_connected;  // EVFILT_SOCK: connect completed, now watching for disconnect
   bool wl_woken;     // workloop sync waiter: SYNC_WAKE arrived
   uint32_t p_execs, p_forks;  // EVFILT_PROC: the target's counters when last seen
-  uint32_t p_pending;         // EVFILT_PROC: NOTE_* bits not yet delivered
+  uint32_t p_pending;         // EVFILT_PROC, EVFILT_MEMORYSTATUS: NOTE_* bits not yet delivered
   int32_t p_status;           // its exit status
   bool busy;                  // being produced (g_lock may be dropped meanwhile)
   bool dying;                 // being dropped (g_lock may be dropped meanwhile)
@@ -542,6 +543,32 @@ void* proc_main(void*) {
   return nullptr;
 }
 
+// EVFILT_MEMORYSTATUS: the memory pressure level, as it changes (pressure.h), posted to the
+// knotes that asked for it, as XNU's memorystatus posts its klist.
+pthread_t g_mem_thread;
+bool g_mem_started = false;
+
+void* mem_main(void*) {
+  std::atomic<uint32_t>* w = pressure::changes();
+  if (!w) return nullptr;
+  uint32_t seq = w->load();
+  while (true) {
+    shm::wait(w, seq, -1);
+    uint32_t now = w->load();
+    if (now == seq) continue;
+    seq = now;
+    uint32_t level = pressure::level();
+    KevHold h;
+    for (int i = 0; i < g_knote_end; ++i) {
+      Knote& k = g_knotes[i];
+      if (!k.used || k.kev.filter != EVFILT_MEMORYSTATUS || !(k.kev.fflags & level)) continue;
+      k.p_pending = level;  // a level replaces one not yet delivered
+      activate(i);
+    }
+  }
+  return nullptr;
+}
+
 void start_threads() {
   if (g_threads_started) return;
   g_threads_started = true;
@@ -714,6 +741,14 @@ int apply(int kq, const Kev& c) {
         }
         break;
       }
+      case EVFILT_MEMORYSTATUS:
+        // Fires when the level changes to one it asked for; the pressure-level, swap and
+        // process-limit notes this kernel has no such events for are never posted.
+        if (!g_mem_started && pressure::changes()) {
+          g_mem_started = true;
+          create_host_thread(&g_mem_thread, nullptr, mem_main, nullptr);
+        }
+        break;
       default:
         ILOG(kMissing, "kevent filter %d ident %llu: registered, never fires", c.filter,
              (unsigned long long)c.ident);
@@ -732,6 +767,7 @@ int apply(int kq, const Kev& c) {
       k.kev.ext[0] = c.ext[0];
       k.kev.ext[1] = c.ext[1];
     }
+    if (c.filter == EVFILT_MEMORYSTATUS) k.kev.fflags = c.fflags;
     if (c.filter == EVFILT_TIMER) {
       k.kev.fflags = c.fflags;
       k.kev.data = c.data;
@@ -875,6 +911,14 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
         out->flags |= EV_EOF | EV_ONESHOT;
         k.kev.flags |= EV_EOF | EV_ONESHOT;  // gone after this event (XNU)
       }
+      break;
+    }
+    case EVFILT_MEMORYSTATUS: {
+      uint32_t level = k.p_pending;
+      k.p_pending = 0;
+      k.active = false;
+      if (!level) return false;
+      out->fflags = level;
       break;
     }
     case EVFILT_WORKLOOP:
@@ -1371,6 +1415,7 @@ void reset_after_fork() {
   if (g_epoll >= 0) close(g_epoll);
   g_epoll = -1;
   g_threads_started = false;
+  g_mem_started = false;
 }
 
 trap::Sys kqueue_create() {
