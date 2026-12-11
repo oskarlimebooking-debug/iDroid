@@ -150,6 +150,8 @@
     <string name="settings_debug_gpu">Draw with the GPU</string>
     <string name="settings_debug_camera_gpu">GPU for the camera daemon</string>
     <string name="settings_debug_camera_off">Off: the iOS camera cannot work</string>
+    <string name="settings_debug_qos">iOS thread priorities</string>
+    <string name="settings_debug_qos_on">On: background work gives way to drawing</string>
     <string name="settings_debug_ikernel_args">ikernel options</string>
     <string name="settings_debug_host_args">GPU host options</string>
     <string name="settings_debug_args_none">None</string>

@@ -341,6 +341,9 @@ public final class SettingsActivity extends Activity {
                 v -> { flip(noGpu); go(Page.MAIN); });
         row(g, getString(R.string.settings_debug_camera_gpu), getString(cameraOff.exists() ? R.string.settings_debug_camera_off : R.string.settings_on),
                 v -> { flip(cameraOff); go(Page.MAIN); });
+        java.io.File qosOff = new java.io.File(home, Kernel.QOS_OFF);
+        row(g, getString(R.string.settings_debug_qos), getString(qosOff.exists() ? R.string.settings_off : R.string.settings_debug_qos_on),
+                v -> { flip(qosOff); go(Page.MAIN); });
         row(g, getString(R.string.settings_debug_ikernel_args), argsDetail(new java.io.File(home, "ikernel.args")),
                 v -> editArgs(new java.io.File(home, "ikernel.args"), R.string.settings_debug_ikernel_args));
         row(g, getString(R.string.settings_debug_host_args), argsDetail(new java.io.File(home, "gpu-host.args")),

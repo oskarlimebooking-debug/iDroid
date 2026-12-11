@@ -39,6 +39,9 @@ final class Kernel {
         return Device.current(c).home(c);
     }
 
+    /** Beside the root: present, guest threads all run at the default priority (SettingsActivity). */
+    static final String QOS_OFF = "qos-off";
+
     /** Is the firmware's root file system in place (scripts/demo.sh puts it there)? */
     static boolean hasFirmware(Context c) {
         return new File(home(c), "root/sbin/launchd").exists();
@@ -87,6 +90,9 @@ final class Kernel {
             cmd.add("--panel-port");
             cmd.add(String.valueOf(port));
         }
+        // Each guest thread's priority from its QoS class, unless the settings' debugging switch
+        // left a file qos-off beside the root.
+        if (!new File(home, QOS_OFF).exists()) cmd.add("--qos-priority");
         cmd.addAll(extra);
         java.util.List<String> program = lines(new File(home, "ikernel.run"));
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);

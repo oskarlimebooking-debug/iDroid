@@ -36,7 +36,7 @@ import java.util.regex.Pattern;
  */
 final class Diagnostics {
     private static final Pattern NOTABLE = Pattern.compile(
-            "(?i)gpu|metal|vulkan|turnip|adreno|frames|swap|fps|watchdog|abort|crash|fatal|panic|refus|fail|error|timed? ?out|jetsam");
+            "(?i)gpu|metal|vulkan|turnip|adreno|frames|swap|fps|watchdog|abort|crash|fatal|panic|refus|fail|error|timed? ?out|jetsam|semaphore");
     /** gpu-host.log's lines that say what the host does: per second, per client, and what it refused. */
     private static final Pattern HOST = Pattern.compile(
             "calls:|the GPU:|the display|client \\d+ (opened|closed)|refused|error|fail|SIG|lost|reset|out of memory|-> 0x");
@@ -59,6 +59,9 @@ final class Diagnostics {
         s.append(SettingsActivity.device(c));
         s.append("- Board/hardware: ").append(android.os.Build.BOARD).append(" / ").append(android.os.Build.HARDWARE).append('\n');
 
+        section(s, "iOS now");
+        s.append(state(c, home));
+
         section(s, "GPU setup");
         File libs = new File(c.getApplicationInfo().nativeLibraryDir);
         s.append("package carries the GPU host: ").append(new File(libs, Gpu.HOST).exists())
@@ -70,6 +73,7 @@ final class Diagnostics {
         s.append("files/gpu-driver: ").append(String.join(" | ", Kernel.lines(new File(home, "gpu-driver")))).append('\n');
         s.append("files/gpu-host.args: ").append(String.join(" ", Kernel.lines(new File(home, "gpu-host.args")))).append('\n');
         s.append("files/ikernel.args: ").append(String.join(" ", Kernel.lines(new File(home, "ikernel.args")))).append('\n');
+        s.append("thread priorities from iOS: ").append(!new File(home, Kernel.QOS_OFF).exists()).append('\n');
         s.append("files/ikernel.run: ").append(String.join(" ", Kernel.lines(new File(home, "ikernel.run")))).append('\n');
         if (!compact) {
             s.append("Vulkan/GL features declared by the system:\n");
@@ -87,10 +91,12 @@ final class Diagnostics {
         File hostLog = new File(home, "gpu-host.log");
         section(s, "frames to the app per second (gpu-host.log, its last 120 seconds)");
         s.append(frames(hostLog, 120));
+        section(s, "the GPU host's work by iOS process, over the frames' 120 seconds (needs -v)");
+        s.append(hostTotals(hostLog, 120, compact ? 10 : 60));
         section(s, "gpu-host.log, what the host does (last of those lines)");
         s.append(grepTail(hostLog, 32L << 20, HOST, compact ? 24 : 240, compact ? 360 : 700));
 
-        section(s, "the app's processes, busiest over the last second (name from /proc: iOS's own)");
+        section(s, "the app's processes, busiest over the last 2 seconds (name from /proc: iOS's own)");
         s.append(processes(compact ? 16 : 1000));
         section(s, "CPU clocks and temperatures (is the phone holding back?)");
         s.append(heat(compact));
@@ -273,17 +279,10 @@ final class Diagnostics {
      * at the start of a boot the daemons warm up (cameracaptured makes thousands of pipelines).
      */
     private static String processes(int count) {
-        File[] entries = new File("/proc").listFiles();
-        if (entries == null) return "(cannot list /proc)\n";
-        int uid = android.os.Process.myUid();
-        java.util.List<File> own = new java.util.ArrayList<>();
+        java.util.List<File> own = ownProcesses();
         java.util.Map<File, Long> before = new java.util.HashMap<>();
         long ikernelStart = Long.MAX_VALUE;
-        for (File e : entries) {
-            if (!e.getName().matches("\\d+")) continue;
-            String status = readSmall(new File(e, "status"));
-            if (status == null || !status.matches("(?s).*\\nUid:\\s+" + uid + "\\s.*")) continue;
-            own.add(e);
+        for (File e : own) {
             long[] t = ticks(e);
             if (t == null) continue;
             before.put(e, t[0]);
@@ -292,7 +291,7 @@ final class Diagnostics {
         }
         long from = android.os.SystemClock.elapsedRealtime();
         try {
-            Thread.sleep(1000);
+            Thread.sleep(2000);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -324,6 +323,178 @@ final class Diagnostics {
         if (rows.size() > count) s.append("[and ").append(rows.size() - count).append(" more]\n");
         s.append(rows.size()).append(" processes, ").append(Math.round(total)).append("% CPU in all (100% is one core)\n");
         return s.toString();
+    }
+
+    /**
+     * This app's processes, as /proc directories: ps's list of the app's user, which is quick
+     * (a walk of all of /proc as an app takes seconds, every other user's entry refused), or
+     * that walk where ps gives nothing.
+     */
+    private static java.util.List<File> ownProcesses() {
+        int uid = android.os.Process.myUid();
+        java.util.List<File> own = new java.util.ArrayList<>();
+        for (String pid : run(256 << 10, "ps", "-o", "pid=", "-u", String.valueOf(uid)).split("\\s+"))
+            if (pid.matches("\\d+") && new File("/proc/" + pid).isDirectory()) own.add(new File("/proc/" + pid));
+        if (!own.isEmpty()) return own;
+        File[] entries = new File("/proc").listFiles();
+        if (entries == null) return own;
+        for (File e : entries) {
+            if (!e.getName().matches("\\d+")) continue;
+            String status = readSmall(new File(e, "status"));
+            if (status != null && status.matches("(?s).*\\nUid:\\s+" + uid + "\\s.*")) own.add(e);
+        }
+        return own;
+    }
+
+    /** What the first program of a /proc entry is: its command line's first word. */
+    private static String program(File proc) {
+        String cmd = readSmall(new File(proc, "cmdline"));
+        return cmd == null ? "" : cmd.split("\0")[0];
+    }
+
+    /**
+     * Whether iOS runs (its processes are ikernel's), whether the GPU's host does, when their
+     * logs were last written, and if iOS ended, why: the log's last word, and how Android
+     * ended this app's own processes lately (a low-memory kill, a crash).
+     */
+    private static String state(Context c, File home) {
+        StringBuilder s = new StringBuilder();
+        int ios = 0;
+        boolean host = false;
+        for (File e : ownProcesses()) {
+            String p = program(e);
+            if (p.endsWith("/libikernel.so")) ios++;
+            if (p.endsWith("/" + Gpu.HOST)) host = true;
+        }
+        s.append("iOS processes running: ").append(ios).append("; GPU host running: ").append(host)
+                .append("; started by this app process: ").append(Kernel.started())
+                .append(", ended since: ").append(Kernel.ended()).append('\n');
+        long now = System.currentTimeMillis();
+        for (String name : new String[] {"ikernel.log", "gpu-host.log"}) {
+            File f = new File(home, name);
+            if (f.isFile()) s.append(name).append(" last written ").append((now - f.lastModified()) / 1000).append(" s ago\n");
+        }
+        if (ios == 0 || Kernel.ended()) {
+            String why = Kernel.why(c);
+            s.append("the log's last word on the end: ").append(why == null ? "(none)" : why).append('\n');
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            android.app.ActivityManager am = c.getSystemService(android.app.ActivityManager.class);
+            java.util.List<android.app.ApplicationExitInfo> exits =
+                    am == null ? null : am.getHistoricalProcessExitReasons(c.getPackageName(), 0, 4);
+            if (exits != null && !exits.isEmpty()) {
+                s.append("how Android ended this app's processes lately, newest first:\n");
+                for (android.app.ApplicationExitInfo x : exits)
+                    s.append("  ").append((now - x.getTimestamp()) / 1000).append(" s ago: ").append(exitReason(x.getReason()))
+                            .append(" (").append(x.getProcessName()).append(", status ").append(x.getStatus())
+                            .append(", PSS ").append(x.getPss() / 1024).append(" MB)")
+                            .append(x.getDescription() == null ? "" : ": " + x.getDescription()).append('\n');
+            }
+        }
+        return s.toString();
+    }
+
+    private static String exitReason(int r) {
+        switch (r) {
+            case 1: return "exit self";
+            case 2: return "signaled";
+            case 3: return "low memory";
+            case 4: return "crash";
+            case 5: return "native crash";
+            case 6: return "not responding";
+            case 7: return "initialization failure";
+            case 8: return "permission change";
+            case 9: return "excessive resource use";
+            case 10: return "user requested";
+            case 11: return "user stopped";
+            case 12: return "dependency died";
+            case 13: return "other";
+            case 14: return "freezer";
+            case 15: return "package state change";
+            case 16: return "package updated";
+            default: return "unknown (" + r + ")";
+        }
+    }
+
+    private static final Pattern CALLS = Pattern.compile(
+            "calls: (\\d+) (.+?): (\\d+) in ([0-9.]+) s, ([0-9.]+) ms here;(.*)$");
+    private static final Pattern SELECTOR = Pattern.compile(" (\\d+)/(0x[0-9a-f]+|0):(\\d+)x([0-9.]+)ms");
+    private static final Pattern SUBMIT = Pattern.compile(" (\\d+):(\\d+)");
+
+    /**
+     * What the GPU's host did for each iOS process over the last `seconds` of frames (gpu-host's
+     * -v lines, "calls: PID NAME: N in T s, M ms here; ..."), the busiest first: calls and host
+     * time a second, pipelines made (types 525, 526), and the calls that took the most time.
+     * The display's lines count the seconds; without them, the file's last 8 MB.
+     */
+    private static String hostTotals(File log, int seconds, int count) {
+        if (!log.isFile()) return "(no " + log.getName() + ")\n";
+        final class Client {
+            String name;
+            long calls, pipelines;
+            double secs, ms;
+            java.util.Map<String, double[]> by = new java.util.HashMap<>();
+        }
+        java.util.List<Object[]> lines = new java.util.ArrayList<>();  // {display count then, line}
+        int displays = 0;
+        try (RandomAccessFile r = new RandomAccessFile(log, "r")) {
+            long len = r.length(), from = Math.max(0, len - (8L << 20));
+            r.seek(from);
+            java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(
+                    new java.io.FileInputStream(r.getFD()), StandardCharsets.UTF_8), 64 << 10);
+            if (from > 0) in.readLine();
+            for (String line; (line = in.readLine()) != null; ) {
+                if (DISPLAY.matcher(line).find()) displays++;
+                else if (line.contains("calls: ")) lines.add(new Object[] {displays, line});
+            }
+        } catch (IOException e) {
+            return "(cannot read " + log.getName() + ": " + e + ")\n";
+        }
+        int since = displays > seconds ? displays - seconds : 0;
+        java.util.Map<String, Client> all = new java.util.HashMap<>();
+        for (Object[] l : lines) {
+            if ((Integer) l[0] < since) continue;
+            java.util.regex.Matcher m = CALLS.matcher((String) l[1]);
+            if (!m.find()) continue;
+            Client cl = all.computeIfAbsent(m.group(2), k -> new Client());
+            cl.name = m.group(2);
+            cl.calls += Long.parseLong(m.group(3));
+            cl.secs += Double.parseDouble(m.group(4));
+            cl.ms += Double.parseDouble(m.group(5));
+            String rest = m.group(6);
+            int submits = rest.indexOf("submits by type");
+            java.util.regex.Matcher sel = SELECTOR.matcher(submits < 0 ? rest : rest.substring(0, submits));
+            while (sel.find()) {
+                double[] v = cl.by.computeIfAbsent(sel.group(1) + "/" + sel.group(2), k -> new double[2]);
+                v[0] += Long.parseLong(sel.group(3));
+                v[1] += Double.parseDouble(sel.group(4));
+            }
+            if (submits >= 0) {
+                java.util.regex.Matcher sub = SUBMIT.matcher(rest.substring(submits));
+                while (sub.find())
+                    if (sub.group(1).equals("525") || sub.group(1).equals("526")) cl.pipelines += Long.parseLong(sub.group(2));
+            }
+        }
+        if (all.isEmpty()) return "(none: no -v lines in that time)\n";
+        java.util.List<Client> sorted = new java.util.ArrayList<>(all.values());
+        sorted.sort((a, b) -> Double.compare(b.ms, a.ms));
+        StringBuilder s = new StringBuilder("process: seconds seen, calls/s, host ms/s (less the waits for the GPU), pipelines made; the costliest calls (op/selector count x ms in all)\n");
+        for (int i = 0; i < Math.min(count, sorted.size()); i++) {
+            Client cl = sorted.get(i);
+            double t = Math.max(cl.secs, 0.001);
+            s.append(cl.name).append(": ").append(Math.round(cl.secs)).append(" s, ")
+                    .append(Math.round(cl.calls / t)).append("/s, ").append(Math.round(cl.ms / t)).append(" ms/s (")
+                    .append(Math.round((cl.ms - cl.by.getOrDefault("4/0x107", new double[2])[1]) / t)).append(" without waits), ")
+                    .append(cl.pipelines).append(" pipelines;");
+            java.util.List<java.util.Map.Entry<String, double[]>> top = new java.util.ArrayList<>(cl.by.entrySet());
+            top.sort((a, b) -> Double.compare(b.getValue()[1], a.getValue()[1]));
+            for (int k = 0; k < Math.min(3, top.size()); k++)
+                s.append(' ').append(top.get(k).getKey()).append(' ').append(Math.round(top.get(k).getValue()[0]))
+                        .append('x').append(Math.round(top.get(k).getValue()[1])).append("ms");
+            s.append('\n');
+        }
+        if (sorted.size() > count) s.append("[and ").append(sorted.size() - count).append(" more]\n");
+        return s.append("(0x107: waits for the GPU's completions; 0x105: objects made and destroyed, pipelines among them)\n").toString();
     }
 
     /** A process's CPU time (utime + stime) and its start, in clock ticks since boot; null if gone. */
@@ -434,7 +605,7 @@ final class Diagnostics {
                 }
                 java.util.regex.Matcher msg = MESSAGE.matcher(line);
                 if (msg.find()) {
-                    String text = msg.group(2).length() > 140 ? msg.group(2).substring(0, 140) + "..." : msg.group(2);
+                    String text = msg.group(2).length() > 320 ? msg.group(2).substring(0, 320) + "..." : msg.group(2);
                     messages.merge(text, 1, Integer::sum);
                     // The crash's first message is its reason; abort's own says nothing more.
                     if (last != null && fresh && !text.startsWith("abort() called")) {
@@ -491,28 +662,25 @@ final class Diagnostics {
 
     /** The GPU host's threads by CPU: which of its parts is busy. */
     private static String hostThreads(boolean compact) {
-        File[] entries = new File("/proc").listFiles();
-        if (entries != null)
-            for (File e : entries) {
-                String cmd = e.getName().matches("\\d+") ? readSmall(new File(e, "cmdline")) : null;
-                if (cmd == null || !cmd.split("\0")[0].endsWith("/libgpuhost.so")) continue;
-                String out = run(16 << 10, "ps", "-T", "-o", "TID,PCPU,S,CMD", "-p", e.getName());
-                if (!compact) return out;
-                StringBuilder s = new StringBuilder();
-                int idle = 0;
-                for (String line : out.split("\n")) {
-                    String[] f = line.trim().split("\\s+");
-                    double c;
-                    try {
-                        c = Double.parseDouble(f.length > 1 ? f[1] : "");
-                    } catch (NumberFormatException x) {
-                        s.append(line).append('\n');  // the header
-                        continue;
-                    }
-                    if (c >= 1.0) s.append(line).append('\n'); else idle++;
+        for (File e : ownProcesses()) {
+            if (!program(e).endsWith("/" + Gpu.HOST)) continue;
+            String out = run(16 << 10, "ps", "-T", "-o", "TID,PCPU,S,CMD", "-p", e.getName());
+            if (!compact) return out;
+            StringBuilder s = new StringBuilder();
+            int idle = 0;
+            for (String line : out.split("\n")) {
+                String[] f = line.trim().split("\\s+");
+                double c;
+                try {
+                    c = Double.parseDouble(f.length > 1 ? f[1] : "");
+                } catch (NumberFormatException x) {
+                    s.append(line).append('\n');  // the header
+                    continue;
                 }
-                return s.append("[and ").append(idle).append(" threads under 1%]\n").toString();
+                if (c >= 1.0) s.append(line).append('\n'); else idle++;
             }
+            return s.append("[and ").append(idle).append(" threads under 1%]\n").toString();
+        }
         return "(no GPU host running)\n";
     }
 
