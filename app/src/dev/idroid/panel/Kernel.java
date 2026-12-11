@@ -105,7 +105,6 @@ final class Kernel {
             panelPort = port;
             savePort(c, port);
             Log.i(TAG, "booted: " + ikernel);
-            RunningService.start(c);  // out of sight, the app is not the first one Android ends
             return State.RUNNING;
         } catch (IOException e) {
             Log.e(TAG, "cannot start ikernel", e);
