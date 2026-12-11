@@ -61,53 +61,61 @@ final class Diagnostics {
 
         section(s, "GPU setup");
         File libs = new File(c.getApplicationInfo().nativeLibraryDir);
-        s.append("package carries the GPU host: ").append(new File(libs, Gpu.HOST).exists()).append('\n');
-        s.append("package carries Turnip: ").append(new File(libs, Gpu.TURNIP).exists()).append('\n');
-        s.append("files/no-gpu present: ").append(new File(home, "no-gpu").exists()).append('\n');
-        s.append("Metal bundle in root: ")
+        s.append("package carries the GPU host: ").append(new File(libs, Gpu.HOST).exists())
+                .append(", Turnip: ").append(new File(libs, Gpu.TURNIP).exists())
+                .append("; files/no-gpu: ").append(new File(home, "no-gpu").exists())
+                .append(", gpu-camera-off: ").append(new File(home, Gpu.CAMERA_OFF).exists())
+                .append("; Metal bundle in root: ")
                 .append(new File(home, "root/System/Library/Extensions/reims-graphics.bundle").isDirectory()).append('\n');
-        s.append("files/gpu-driver (driver of the last host that took a device; then its stamp):\n")
-                .append(indent(Kernel.lines(new File(home, "gpu-driver")))).append('\n');
-        s.append("files/gpu-host.args:\n").append(indent(Kernel.lines(new File(home, "gpu-host.args")))).append('\n');
-        s.append("files/ikernel.args:\n").append(indent(Kernel.lines(new File(home, "ikernel.args")))).append('\n');
-        s.append("files/ikernel.run:\n").append(indent(Kernel.lines(new File(home, "ikernel.run")))).append('\n');
-        s.append("Vulkan/GL features declared by the system:\n");
-        FeatureInfo[] features = c.getPackageManager().getSystemAvailableFeatures();
-        if (features != null)
-            for (FeatureInfo f : features) {
-                if (f.name != null && f.name.contains("vulkan"))
-                    s.append("  ").append(f.name).append(" = 0x").append(Integer.toHexString(f.version)).append('\n');
-                else if (f.name == null && f.reqGlEsVersion != 0)
-                    s.append("  OpenGL ES ").append(f.getGlEsVersion()).append('\n');
-            }
-        s.append("  vulkan hardware level feature: ")
-                .append(c.getPackageManager().hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_LEVEL)).append('\n');
+        s.append("files/gpu-driver: ").append(String.join(" | ", Kernel.lines(new File(home, "gpu-driver")))).append('\n');
+        s.append("files/gpu-host.args: ").append(String.join(" ", Kernel.lines(new File(home, "gpu-host.args")))).append('\n');
+        s.append("files/ikernel.args: ").append(String.join(" ", Kernel.lines(new File(home, "ikernel.args")))).append('\n');
+        s.append("files/ikernel.run: ").append(String.join(" ", Kernel.lines(new File(home, "ikernel.run")))).append('\n');
+        if (!compact) {
+            s.append("Vulkan/GL features declared by the system:\n");
+            FeatureInfo[] features = c.getPackageManager().getSystemAvailableFeatures();
+            if (features != null)
+                for (FeatureInfo f : features) {
+                    if (f.name != null && f.name.contains("vulkan"))
+                        s.append("  ").append(f.name).append(" = 0x").append(Integer.toHexString(f.version)).append('\n');
+                    else if (f.name == null && f.reqGlEsVersion != 0)
+                        s.append("  OpenGL ES ").append(f.getGlEsVersion()).append('\n');
+                }
+        }
 
-        section(s, "this app's processes (ps)");
-        s.append(run(8 << 10, "ps", "-A", "-o", "PID,PPID,PCPU,RSS,S,NAME"));
-        section(s, "the GPU host's threads (ps -T)");
-        s.append(hostThreads());
-        s.append(memory());
-
-        section(s, "gpu-probe.log (setup's GPU check), tail");
-        s.append(tail(new File(home, "gpu-probe.log"), 6L * k << 10));
-        section(s, "gpu-host.log, head");
-        s.append(head(new File(home, "gpu-host.log"), 6L * k << 10));
+        // First what tells how iOS draws now: a paste that is cut short still holds it.
+        File hostLog = new File(home, "gpu-host.log");
+        section(s, "frames to the app per second (gpu-host.log, its last 120 seconds)");
+        s.append(frames(hostLog, 120));
         section(s, "gpu-host.log, what the host does (last of those lines)");
-        s.append(grepTail(new File(home, "gpu-host.log"), 32L << 20, HOST, 60 * k, 700));
-        section(s, "gpu-host.log, tail");
-        s.append(tail(new File(home, "gpu-host.log"), 16L * k << 10));
+        s.append(grepTail(hostLog, 32L << 20, HOST, compact ? 24 : 240, compact ? 360 : 700));
+
+        section(s, "the app's processes, busiest first (name from /proc: iOS's own)");
+        s.append(processes(compact ? 16 : 1000));
+        section(s, "the GPU host's threads (ps -T)");
+        s.append(hostThreads(compact));
 
         File ikernel = new File(home, "ikernel.log");
-        section(s, "ikernel.log, head");
-        s.append(head(ikernel, 4L * k << 10));
         section(s, "ikernel.log, lines about the GPU, frames and failures (last of them, from its last 32 MB)");
-        s.append(grepTail(ikernel, 32L << 20, NOTABLE, 120 * k, 400));
+        s.append(grepTail(ikernel, 32L << 20, NOTABLE, compact ? 40 : 480, compact ? 240 : 400));
         section(s, "ikernel.log, tail without its trace lines");
-        s.append(grepTail(ikernel, 4L << 20, null, 80 * k, 400));
+        s.append(grepTail(ikernel, 4L << 20, null, compact ? 30 : 320, compact ? 240 : 400));
 
         section(s, "logcat (this app's lines)");
-        s.append(logcat(150 * k));
+        s.append(logcat(compact ? 40 : 600));
+
+        if (!compact || !new File(home, "gpu-driver").exists()) {
+            section(s, "gpu-probe.log (setup's GPU check), tail");
+            s.append(tail(new File(home, "gpu-probe.log"), compact ? 6L << 10 : 24L << 10));
+        }
+        if (!compact) {
+            section(s, "gpu-host.log, head");
+            s.append(head(hostLog, 24L << 10));
+            section(s, "gpu-host.log, tail");
+            s.append(tail(hostLog, 64L << 10));
+            section(s, "ikernel.log, head");
+            s.append(head(ikernel, 16L << 10));
+        }
 
         section(s, "files/");
         File[] files = home.listFiles();
@@ -150,13 +158,6 @@ final class Diagnostics {
 
     private static void section(StringBuilder s, String name) {
         s.append("\n===== ").append(name).append(" =====\n");
-    }
-
-    private static String indent(java.util.List<String> lines) {
-        if (lines.isEmpty()) return "  (none)";
-        StringBuilder s = new StringBuilder();
-        for (String l : lines) s.append(s.length() > 0 ? "\n" : "").append("  ").append(l);
-        return s.toString();
     }
 
     private static String head(File f, long max) {
@@ -216,46 +217,113 @@ final class Diagnostics {
         return s.length() > 0 ? s.toString() : "(none)\n";
     }
 
+    private static final Pattern DISPLAY = Pattern.compile("the display: (\\d+) frames to the app in ([0-9.]+) s");
+
     /**
-     * Each of the app's processes' memory and mappings (from /proc: an app sees its own): the
-     * GPU's host ended once with "mprotect failed ... Out of memory", which a process meets at
-     * the kernel's limit of mappings (vm.max_map_count) as well as when memory runs out.
+     * The frames the host gave the app each second ("the display: N frames to the app in T s",
+     * one line a second or so while iOS draws), the last `count` of them as numbers, with their
+     * spread: what "laggy" is in figures.
      */
-    private static String memory() {
-        StringBuilder s = new StringBuilder("pid name: VmRSS VmSwap VmSize Threads mappings\n");
+    private static String frames(File log, int count) {
+        if (!log.isFile()) return "(no " + log.getName() + ")\n";
+        ArrayDeque<Double> fps = new ArrayDeque<>();
+        try (java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(
+                new java.io.FileInputStream(log), StandardCharsets.UTF_8), 64 << 10)) {
+            for (String line; (line = in.readLine()) != null; ) {
+                java.util.regex.Matcher m = DISPLAY.matcher(line);
+                if (!m.find()) continue;
+                double t = Double.parseDouble(m.group(2));
+                if (t <= 0) continue;
+                fps.addLast(Integer.parseInt(m.group(1)) / t);
+                if (fps.size() > count) fps.removeFirst();
+            }
+        } catch (IOException | NumberFormatException e) {
+            return "(cannot read " + log.getName() + ": " + e + ")\n";
+        }
+        if (fps.isEmpty()) return "(none: the host gave the app no frames, or logs no such lines)\n";
+        double[] v = new double[fps.size()];
+        int i = 0;
+        StringBuilder all = new StringBuilder();
+        for (double f : fps) {
+            v[i++] = f;
+            all.append(all.length() > 0 ? " " : "").append(Math.round(f));
+        }
+        double[] sorted = v.clone();
+        Arrays.sort(sorted);
+        java.util.function.IntFunction<Long> q = pct -> Math.round(sorted[Math.min(sorted.length - 1, sorted.length * pct / 100)]);
+        int under30 = 0;
+        for (double f : v) if (f < 30) under30++;
+        return v.length + " seconds: min " + Math.round(sorted[0]) + ", 10% " + q.apply(10) + ", median " + q.apply(50)
+                + ", 90% " + q.apply(90) + ", max " + Math.round(sorted[sorted.length - 1]) + "; under 30: " + under30 + "\n"
+                + "each second, oldest first: " + all + "\n";
+    }
+
+    /**
+     * The app's processes, busiest first, at most `count`: CPU (ps), memory and mappings (from
+     * /proc: an app sees its own). The name is /proc's, which for ikernel's processes is iOS's
+     * program. The GPU's host ended once with "mprotect failed ... Out of memory", which a process
+     * meets at the kernel's limit of mappings as well as when memory runs out.
+     */
+    private static String processes(int count) {
+        java.util.Map<String, Double> cpu = new java.util.HashMap<>();
+        for (String line : run(256 << 10, "ps", "-A", "-o", "PID,PCPU").split("\n")) {
+            String[] f = line.trim().split("\\s+");
+            if (f.length < 2) continue;
+            try {
+                cpu.put(f[0], Double.parseDouble(f[1]));
+            } catch (NumberFormatException e) {
+                // the header
+            }
+        }
         File[] entries = new File("/proc").listFiles();
-        if (entries == null) return s.append("(cannot list /proc)\n").toString();
+        if (entries == null) return "(cannot list /proc)\n";
         int uid = android.os.Process.myUid();
+        java.util.List<String[]> rows = new java.util.ArrayList<>();
         for (File e : entries) {
             if (!e.getName().matches("\\d+")) continue;
             String status = readSmall(new File(e, "status"));
             if (status == null || !status.matches("(?s).*\\nUid:\\s+" + uid + "\\s.*")) continue;
-            String name = field(status, "Name");
-            s.append(e.getName()).append(' ').append(name).append(": ")
-                    .append(field(status, "VmRSS")).append(' ').append(field(status, "VmSwap")).append(' ')
-                    .append(field(status, "VmSize")).append(' ').append(field(status, "Threads")).append(' ')
-                    .append(lineCount(new File(e, "maps"))).append('\n');
+            Double c = cpu.get(e.getName());
+            rows.add(new String[] {String.valueOf(c == null ? 0 : c), e.getName(), field(status, "Name"),
+                    field(status, "VmRSS"), field(status, "VmSwap"), field(status, "Threads"), lineCount(new File(e, "maps"))});
         }
-        for (File e : entries) {  // the command lines, once each: the host's, the first ikernel's
-            String cmd = readSmall(new File(e, "cmdline"));
-            if (cmd == null || !(cmd.contains("libgpuhost.so") || cmd.contains("libikernel.so"))) continue;
-            String line = cmd.replace('\0', ' ').trim();
-            if (s.indexOf(line) < 0 && (line.contains("libgpuhost.so") || s.indexOf("libikernel.so --") < 0))
-                s.append("cmdline ").append(e.getName()).append(": ").append(line).append('\n');
+        rows.sort((a, b) -> Double.compare(Double.parseDouble(b[0]), Double.parseDouble(a[0])));
+        StringBuilder s = new StringBuilder("%CPU pid name: RSS swap threads mappings\n");
+        double total = 0;
+        for (String[] r : rows) total += Double.parseDouble(r[0]);
+        for (int i = 0; i < Math.min(count, rows.size()); i++) {
+            String[] r = rows.get(i);
+            s.append(r[0]).append(' ').append(r[1]).append(' ').append(r[2]).append(": ")
+                    .append(r[3]).append(' ').append(r[4]).append(' ').append(r[5]).append(' ').append(r[6]).append('\n');
         }
-        String max = readSmall(new File("/proc/sys/vm/max_map_count"));
-        s.append("vm.max_map_count: ").append(max == null ? "(unreadable)" : max.trim()).append('\n');
+        if (rows.size() > count) s.append("[and ").append(rows.size() - count).append(" more]\n");
+        s.append(rows.size()).append(" processes, ").append(Math.round(total)).append("% CPU in all\n");
         return s.toString();
     }
 
     /** The GPU host's threads by CPU: which of its parts is busy. */
-    private static String hostThreads() {
+    private static String hostThreads(boolean compact) {
         File[] entries = new File("/proc").listFiles();
         if (entries != null)
             for (File e : entries) {
                 String cmd = e.getName().matches("\\d+") ? readSmall(new File(e, "cmdline")) : null;
-                if (cmd != null && cmd.split("\0")[0].endsWith("/libgpuhost.so"))
-                    return run(6 << 10, "ps", "-T", "-o", "TID,PCPU,S,CMD", "-p", e.getName());
+                if (cmd == null || !cmd.split("\0")[0].endsWith("/libgpuhost.so")) continue;
+                String out = run(16 << 10, "ps", "-T", "-o", "TID,PCPU,S,CMD", "-p", e.getName());
+                if (!compact) return out;
+                StringBuilder s = new StringBuilder();
+                int idle = 0;
+                for (String line : out.split("\n")) {
+                    String[] f = line.trim().split("\\s+");
+                    double c;
+                    try {
+                        c = Double.parseDouble(f.length > 1 ? f[1] : "");
+                    } catch (NumberFormatException x) {
+                        s.append(line).append('\n');  // the header
+                        continue;
+                    }
+                    if (c >= 1.0) s.append(line).append('\n'); else idle++;
+                }
+                return s.append("[and ").append(idle).append(" threads under 1%]\n").toString();
             }
         return "(no GPU host running)\n";
     }
