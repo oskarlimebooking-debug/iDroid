@@ -112,6 +112,11 @@ final class Diagnostics {
         section(s, "the GPU host's threads (ps -T)");
         s.append(hostThreads(compact));
 
+        String traced = traced(home);
+        if (traced != null) {
+            section(s, "what the traced programs (--only " + traced + ") said of errors (ikernel.log's last 64 MB)");
+            s.append(grepTail(ikernel, 64L << 20, tracedSaid(traced), compact ? 60 : 400, compact ? 300 : 600));
+        }
         section(s, "ikernel.log, lines about the GPU, frames and failures (last of them, from its last 32 MB)");
         s.append(grepTail(ikernel, 32L << 20, NOTABLE, compact ? 40 : 480, compact ? 240 : 400));
         section(s, "ikernel.log, tail without its trace lines");
@@ -380,6 +385,8 @@ final class Diagnostics {
                 .append(meminfoKb(mi, "MemTotal:") / 1024).append(" (swap free ").append(meminfoKb(mi, "SwapFree:") / 1024)
                 .append(" of ").append(meminfoKb(mi, "SwapTotal:") / 1024).append("); PSS of iOS ").append(iosKb / 1024)
                 .append(" MB, GPU host ").append(hostKb / 1024).append(" MB, this app ").append(appKb / 1024).append(" MB\n");
+        s.append("memory pressure iOS was told of (last of it):\n")
+                .append(grepTail(new File(home, "ikernel.log"), 32L << 20, PRESSURE, 4, 200));
         long now = System.currentTimeMillis();
         for (String name : new String[] {"ikernel.log", "gpu-host.log"}) {
             File f = new File(home, name);
@@ -404,6 +411,8 @@ final class Diagnostics {
         }
         return s.toString();
     }
+
+    private static final Pattern PRESSURE = Pattern.compile("^ikernel: memory pressure");
 
     /** The kB a "Key:   N kB" line of a /proc file gives; -1 where there is none. */
     static long meminfoKb(File f, String key) {
@@ -683,6 +692,28 @@ final class Diagnostics {
         s.append("gpu-host.log about it:\n");
         s.append(grepTail(hostLog, 32L << 20, CAMERA_HOST, compact ? 30 : 300, compact ? 420 : 900));
         return s.toString();
+    }
+
+    /** The programs ikernel.args traces (--only), or null. */
+    static String traced(File home) {
+        java.util.List<String> a = Kernel.args(new File(home, "ikernel.args"));
+        int i = a.indexOf("--only");
+        return i >= 0 && i + 1 < a.size() ? a.get(i + 1) : null;
+    }
+
+    /**
+     * Their own lines about what went wrong: os_log's (with OS_ACTIVITY_DT_MODE=1 it writes
+     * "Name[pid:tid] ..." to stderr, which is the log) and the writes the trace shows.
+     */
+    static Pattern tracedSaid(String names) {
+        StringBuilder alt = new StringBuilder();
+        for (String n : names.split(",")) {
+            if (n.trim().isEmpty()) continue;
+            if (alt.length() > 0) alt.append('|');
+            alt.append(Pattern.quote(n.trim()));
+        }
+        return Pattern.compile("(?i)(?:(?:" + alt + ")\\[\\d|write fd 2:).*(?:error|fail|invalid|nil\\b|denied|unable|cannot|can't|couldn|"
+                + "descriptor|timed? ?out|refus|not found|missing|assert|crash|exception)");
     }
 
     /** iOS daemons the widgets and the wallpaper need, by their /proc name. */

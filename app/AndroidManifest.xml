@@ -62,6 +62,11 @@
             android:name=".DownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <!-- While iOS runs (RunningService): without it the app, out of sight, is the first
+             that Android's low-memory killer ends, and iOS with it. -->
+        <service
+            android:name=".RunningService"
+            android:exported="false" />
         <!-- IPA files shared to iDroid or opened with it: installed in iOS (Installer).
              File managers give IPA files whatever type they like; these are the ones seen,
              and the activity looks at the name (Installer at the contents). -->
