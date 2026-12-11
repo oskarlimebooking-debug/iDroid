@@ -72,7 +72,8 @@ final class Diagnostics {
                 .append(new File(home, "root/System/Library/Extensions/reims-graphics.bundle").isDirectory()).append('\n');
         s.append("files/gpu-driver: ").append(String.join(" | ", Kernel.lines(new File(home, "gpu-driver")))).append('\n');
         s.append("files/gpu-host.args: ").append(String.join(" ", Kernel.lines(new File(home, "gpu-host.args")))).append('\n');
-        s.append("files/ikernel.args: ").append(String.join(" ", Kernel.lines(new File(home, "ikernel.args")))).append('\n');
+        s.append("files/ikernel.args: ").append(String.join(" | ", Kernel.lines(new File(home, "ikernel.args"))))
+                .append(" (a line each, as | here)\n");
         s.append("thread priorities from iOS: ").append(!new File(home, Kernel.QOS_OFF).exists()).append('\n');
         s.append("files/ikernel.run: ").append(String.join(" ", Kernel.lines(new File(home, "ikernel.run")))).append('\n');
         if (!compact) {

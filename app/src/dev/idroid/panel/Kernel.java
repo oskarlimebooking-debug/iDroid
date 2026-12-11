@@ -58,7 +58,7 @@ final class Kernel {
             ++generation;  // a watcher of the last boot's end belongs to that one, not this
         }
         File home = home(c);
-        java.util.List<String> extra = lines(new File(home, "ikernel.args"));
+        java.util.List<String> extra = args(new File(home, "ikernel.args"));
         Integer override = overridePort(extra);
         int port = override != null ? override : freePorts();
         HomeReady.forget(c);  // the new system says again when its Home Screen is up
@@ -161,6 +161,8 @@ final class Kernel {
             for (int i = lines.length - 1; i >= 0; i--) {
                 String line = lines[i].trim();
                 if (line.isEmpty()) continue;
+                if (line.startsWith("usage: ikernel"))
+                    return "ikernel did not start: an option it does not know (Settings, ikernel args)";
                 if (!(line.contains("guest breakpoint") || line.contains("exits, status")
                         || line.contains("panic") || line.contains("abort")))
                     continue;
@@ -188,6 +190,21 @@ final class Kernel {
      * program and its arguments to run instead of launchd (a test, in the app's sandbox).
      * (A third, gpu-host.args, is the GPU's host's: Gpu.)
      */
+    /**
+     * An options file's arguments: one a line, and a line that starts with "-" and has spaces
+     * in it ("--log trap --only PosterBoard", typed or pasted on one line) as its words. A
+     * line that is a value alone keeps its spaces. ikernel stops at an option it does not
+     * know, and iOS would not start.
+     */
+    static java.util.List<String> args(File f) {
+        java.util.List<String> args = new java.util.ArrayList<>();
+        for (String line : lines(f)) {
+            if (line.startsWith("-") && line.matches(".*\\s.*")) args.addAll(java.util.Arrays.asList(line.split("\\s+")));
+            else args.add(line);
+        }
+        return args;
+    }
+
     static java.util.List<String> lines(File f) {
         java.util.List<String> args = new java.util.ArrayList<>();
         if (!f.exists()) return args;

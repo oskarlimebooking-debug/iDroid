@@ -156,7 +156,7 @@
     <string name="settings_debug_host_args">GPU host options</string>
     <string name="settings_debug_args_none">None</string>
     <string name="settings_debug_args_hint">--log frames</string>
-    <string name="settings_debug_args_message">One option or value a line. Empty removes them. Used at the next boot.</string>
+    <string name="settings_debug_args_message">One option or value a line, or options on one line with spaces between. Empty removes them. Used at the next boot.</string>
     <string name="settings_debug_restart">Restart iOS</string>
     <string name="settings_debug_restart_detail">Applies the switches above</string>
     <string name="settings_debug_restart_confirm">iOS is powered off and booted again.</string>
